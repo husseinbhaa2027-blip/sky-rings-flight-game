@@ -2,7 +2,11 @@
 // and ember-red monoplane with a spinning prop, banking wings, a glass
 // canopy with the pilot inside, and a mail sack slung under the fuselage.
 
-export function drawPlane(ctx, x, y, bank, pitch, propAngle, scale = 1, damaged = 0) {
+function clampAileron(bank) {
+  return Math.max(-1, Math.min(1, bank * 1.6));
+}
+
+export function drawPlane(ctx, x, y, bank, pitch, propAngle, scale = 1, damaged = 0, time = 0) {
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(bank);
@@ -70,6 +74,17 @@ export function drawPlane(ctx, x, y, bank, pitch, propAngle, scale = 1, damaged 
     ctx.beginPath();
     ctx.moveTo(sx * 120, -17); ctx.quadraticCurveTo(sx * 128, 4, sx * 122, 16);
     ctx.stroke();
+    // Ailerons deflect against the bank, the way real ones argue.
+    const deflect = clampAileron(bank) * sx;
+    ctx.fillStyle = creamShade;
+    ctx.beginPath();
+    ctx.moveTo(sx * 128, 8 + deflect * 7);
+    ctx.lineTo(sx * 184, 6 + deflect * 10);
+    ctx.lineTo(sx * 186, 13 + deflect * 10);
+    ctx.lineTo(sx * 130, 15 + deflect * 7);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(120,96,64,0.6)';
+    ctx.stroke();
     // Roundel on each wing.
     ctx.fillStyle = teal;
     ctx.beginPath(); ctx.arc(sx * 152, 0, 17, 0, Math.PI * 2); ctx.fill();
@@ -127,11 +142,19 @@ export function drawPlane(ctx, x, y, bank, pitch, propAngle, scale = 1, damaged 
   ctx.strokeStyle = '#3c2c20';
   ctx.lineWidth = 3;
   ctx.beginPath(); ctx.moveTo(-11, -46); ctx.lineTo(11, -46); ctx.stroke();
+  // The scarf streams and flutters in the slipstream.
+  const flutter = Math.sin(time * 13) * 4 + Math.sin(time * 23 + 1) * 2;
   ctx.fillStyle = '#f6ecd8';
   ctx.beginPath();
   ctx.moveTo(-6, -30);
-  ctx.quadraticCurveTo(-16, -12, -10, 6);
-  ctx.quadraticCurveTo(-2, -8, 3, -26);
+  ctx.quadraticCurveTo(-18 + flutter, -12, -12 + flutter * 1.6, 8 + Math.cos(time * 11) * 3);
+  ctx.quadraticCurveTo(-3 + flutter * 0.6, -8, 3, -26);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = red;
+  ctx.beginPath();
+  ctx.moveTo(-13 + flutter * 1.6, 2 + Math.cos(time * 11) * 3);
+  ctx.lineTo(-9 + flutter * 1.6, 9 + Math.cos(time * 11) * 3);
+  ctx.lineTo(-5 + flutter, 0);
   ctx.closePath(); ctx.fill();
   // Glass shine.
   ctx.fillStyle = 'rgba(255,255,255,0.5)';
@@ -196,6 +219,25 @@ export function drawPlane(ctx, x, y, bank, pitch, propAngle, scale = 1, damaged 
   }
   ctx.fillStyle = red;
   ctx.beginPath(); ctx.ellipse(0, -96, 8, 6, 0, 0, Math.PI * 2); ctx.fill();
+
+  // Navigation lights: red to port, green to starboard, white strobe aft.
+  const strobe = (time % 1.4) < 0.09;
+  for (const [lx, col] of [[-240, '255,70,60'], [240, '70,255,140']]) {
+    const glow = ctx.createRadialGradient(lx, -2, 1, lx, -2, 20);
+    glow.addColorStop(0, `rgba(${col},0.95)`);
+    glow.addColorStop(1, `rgba(${col},0)`);
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(lx, -2, 20, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = `rgb(${col})`;
+    ctx.beginPath(); ctx.arc(lx, -2, 3.6, 0, Math.PI * 2); ctx.fill();
+  }
+  if (strobe) {
+    const glow = ctx.createRadialGradient(0, 40, 1, 0, 40, 26);
+    glow.addColorStop(0, 'rgba(255,255,255,0.95)');
+    glow.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(0, 40, 26, 0, Math.PI * 2); ctx.fill();
+  }
 
   // Damage: scorch marks and a wisp of smoke when the hull is hurt.
   if (damaged > 0.35) {

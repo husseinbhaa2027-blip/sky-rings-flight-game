@@ -52,12 +52,40 @@ export function drawSky(ctx, pal, dusk, camX) {
   ctx.fillStyle = css(pal[6]);
   ctx.beginPath(); ctx.arc(sunX, sunY, 34, 0, Math.PI * 2); ctx.fill();
 
-  // Flat-bottomed storybook clouds drifting with parallax.
-  ctx.fillStyle = css(mixColor([255, 255, 255], [255, 190, 160], dusk), 0.92);
+  // First stars prick through as the light fails.
+  if (dusk > 0.55) {
+    const starA = clamp((dusk - 0.55) / 0.45, 0, 1);
+    for (let i = 0; i < 90; i++) {
+      const sx = hash(i * 17 + 3) * VIEW.w;
+      const sy = hash(i * 23 + 8) * 210;
+      const tw = 0.55 + 0.45 * Math.sin(i * 3.7 + camX * 2);
+      ctx.fillStyle = `rgba(255,248,225,${(starA * tw * 0.9).toFixed(3)})`;
+      const r = hash(i * 5) > 0.88 ? 1.9 : 1.1;
+      ctx.beginPath(); ctx.arc(sx, sy, r, 0, Math.PI * 2); ctx.fill();
+    }
+    // A slim moon climbs opposite the sun.
+    const mx = 190 - camX * 12, my = 150 - dusk * 62;
+    ctx.fillStyle = `rgba(246,240,220,${(starA * 0.95).toFixed(3)})`;
+    ctx.beginPath(); ctx.arc(mx, my, 17, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = css(pal[0], starA);
+    ctx.beginPath(); ctx.arc(mx + 9, my - 5, 14.5, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // Flat-bottomed storybook clouds drifting with parallax, in two decks:
+  // high wisps first, then the puffy low deck with shaded bellies.
+  for (let i = 0; i < 7; i++) {
+    const cx = ((hash(i * 11 + 4) * 1600 - camX * (7 + i * 2)) % 1600 + 1600) % 1600 - 160;
+    const cy = 30 + hash(i * 19 + 1) * 74;
+    ctx.fillStyle = css(mixColor([255, 255, 255], [255, 186, 158], dusk), 0.5);
+    cloud(ctx, cx, cy, 0.42 + hash(i * 3) * 0.4);
+  }
   for (let i = 0; i < 9; i++) {
     const cx = ((hash(i * 7 + 1) * 1500 - camX * (14 + i * 3)) % 1500 + 1500) % 1500 - 110;
     const cy = 44 + hash(i * 13 + 2) * 150;
     const s = 0.6 + hash(i * 3 + 5) * 0.9;
+    ctx.fillStyle = css(mixColor([196, 214, 232], [214, 138, 122], dusk), 0.85);
+    cloud(ctx, cx, cy + 7 * s, s);
+    ctx.fillStyle = css(mixColor([255, 255, 255], [255, 190, 160], dusk), 0.94);
     cloud(ctx, cx, cy, s);
   }
 }
@@ -147,13 +175,69 @@ export function drawGround(ctx, pal, cam, dist) {
       const pNearR = project(wx + 130, 0, zNear, cam);
       const pick = hash(segFar * 31 + c * 7);
       let col = (segFar + c) % 2 === 0 ? pal[3] : pal[4];
-      if (pick > 0.82) col = mixColor([222, 190, 96], pal[3], 0.25); // wheat
-      if (pick < 0.1) col = mixColor(pal[4], [46, 96, 54], 0.5);      // woodland
+      if (pick > 0.86) col = mixColor([222, 190, 96], pal[3], 0.25); // wheat
+      else if (pick > 0.78) col = mixColor([150, 128, 196], pal[3], 0.35); // lavender
+      else if (pick > 0.7) col = mixColor([146, 104, 72], pal[4], 0.3);   // ploughed
+      else if (pick < 0.1) col = mixColor(pal[4], [46, 96, 54], 0.5);      // woodland
       const shade = clamp(1 - r / (rows * 1.7), 0.55, 1);
       ctx.fillStyle = css(mixColor(col, pal[1], 1 - shade));
       ctx.beginPath();
       ctx.moveTo(pFarL.x, yFar); ctx.lineTo(pFarR.x, yFar);
       ctx.lineTo(pNearR.x, yNear); ctx.lineTo(pNearL.x, yNear);
+      ctx.closePath(); ctx.fill();
+      // Crop rows on the near fields: faint stripes converging ahead.
+      if (r < 9 && pick >= 0.1) {
+        ctx.strokeStyle = css(mixColor(col, [30, 60, 34], 0.35), 0.35);
+        ctx.lineWidth = 1.4;
+        for (let sLine = 1; sLine < 5; sLine++) {
+          const f = sLine / 5;
+          ctx.beginPath();
+          ctx.moveTo(lerp(pFarL.x, pFarR.x, f), yFar);
+          ctx.lineTo(lerp(pNearL.x, pNearR.x, f), yNear);
+          ctx.stroke();
+        }
+      }
+      // Hedgerow along the left edge of each field.
+      ctx.strokeStyle = css(mixColor([40, 92, 52], pal[1], 1 - shade), 0.8);
+      ctx.lineWidth = clamp(90 / zNear, 1, 5);
+      ctx.beginPath();
+      ctx.moveTo(pFarL.x, yFar); ctx.lineTo(pNearL.x, yNear);
+      ctx.stroke();
+    }
+
+    // The island ends: sea glittering beyond the outer fields.
+    for (const side of [-1, 1]) {
+      const coastFar = project(side * 2050, 0, zFar, cam);
+      const coastNear = project(side * 2050, 0, zNear, cam);
+      const edgeX = side < 0 ? -80 : VIEW.w + 80;
+      ctx.fillStyle = css(mixColor(pal[2], pal[1], clamp(r / rows, 0, 0.55)));
+      ctx.beginPath();
+      ctx.moveTo(coastFar.x, yFar); ctx.lineTo(edgeX, yFar);
+      ctx.lineTo(edgeX, yNear); ctx.lineTo(coastNear.x, yNear);
+      ctx.closePath(); ctx.fill();
+      // Foam line where the fields meet the water.
+      ctx.strokeStyle = 'rgba(250,252,248,0.75)';
+      ctx.lineWidth = clamp(70 / zNear, 1, 4);
+      ctx.beginPath();
+      ctx.moveTo(coastFar.x, yFar); ctx.lineTo(coastNear.x, yNear);
+      ctx.stroke();
+    }
+
+    // A country road winds opposite the river, with a pale centreline.
+    const roadX = z => Math.sin((dist + z) * 0.0011 + 2.4) * 380 + 430;
+    const rdFar = project(roadX(zFar), 0, zFar, cam);
+    const rdNear = project(roadX(zNear), 0, zNear, cam);
+    const rwFar = 15 * (620 / zFar), rwNear = 15 * (620 / zNear);
+    ctx.fillStyle = css(mixColor([112, 106, 100], pal[1], clamp(r / rows, 0, 0.5)));
+    ctx.beginPath();
+    ctx.moveTo(rdFar.x - rwFar, yFar); ctx.lineTo(rdFar.x + rwFar, yFar);
+    ctx.lineTo(rdNear.x + rwNear, yNear); ctx.lineTo(rdNear.x - rwNear, yNear);
+    ctx.closePath(); ctx.fill();
+    if (Math.floor((dist + zNear) / 90) % 2 === 0) {
+      ctx.fillStyle = 'rgba(250,246,230,0.85)';
+      ctx.beginPath();
+      ctx.moveTo(rdFar.x - rwFar * 0.12, yFar); ctx.lineTo(rdFar.x + rwFar * 0.12, yFar);
+      ctx.lineTo(rdNear.x + rwNear * 0.12, yNear); ctx.lineTo(rdNear.x - rwNear * 0.12, yNear);
       ctx.closePath(); ctx.fill();
     }
 
@@ -186,11 +270,30 @@ export function drawScenery(ctx, pal, cam, dist, dusk) {
   for (let seg = firstSeg; seg < firstSeg + 22; seg++) {
     const z = seg * 160 - dist + 160;
     if (z < 40) continue;
-    for (let k = 0; k < 3; k++) {
+    for (let k = 0; k < 4; k++) {
       const h = hash(seg * 17 + k * 101);
-      const x = (h - 0.5) * 1900 + (k - 1) * 500;
+      const x = (h - 0.5) * 2100 + (k - 1.5) * 460;
       if (Math.abs(x) < 190) continue; // keep the flight line clear
-      items.push({ z: z + h * 90, x, kind: h > 0.86 ? 'house' : 'pine', seed: seg * 3 + k });
+      const kind = h > 0.9 ? 'barn' : h > 0.8 ? 'house' : h > 0.68 ? 'oak'
+        : h > 0.6 ? 'hay' : 'pine';
+      items.push({ z: z + h * 90, x, kind, seed: seg * 3 + k });
+    }
+    // A little village gathers now and then: houses around a church tower.
+    if (seg % 23 === 11) {
+      const vx = seg % 46 === 11 ? -980 : 1020;
+      items.push({ z, x: vx, kind: 'church', seed: seg });
+      for (let k = 0; k < 5; k++) {
+        items.push({
+          z: z + (hash(seg + k * 7) - 0.5) * 260,
+          x: vx + (hash(seg * 3 + k * 13) - 0.5) * 420,
+          kind: 'house', seed: seg * 5 + k,
+        });
+      }
+    }
+    // A fishing boat works the river, wherever the river currently is.
+    if (seg % 11 === 5) {
+      const riverAt = Math.sin((seg * 160) * 0.0016) * 420 - 260;
+      items.push({ z, x: riverAt + 30, kind: 'boat', seed: seg });
     }
     if (seg % 14 === 6) items.push({ z, x: -760, kind: 'lighthouse', seed: seg });
     if (seg % 9 === 3) items.push({ z, x: 820, kind: 'windmill', seed: seg });
@@ -202,6 +305,11 @@ export function drawScenery(ctx, pal, cam, dist, dusk) {
     const fog = clamp(it.z / 2600, 0, 0.75);
     if (it.kind === 'pine') drawPine(ctx, p, pal, fog, it.seed);
     else if (it.kind === 'house') drawHouse(ctx, p, pal, fog, dusk, it.seed);
+    else if (it.kind === 'oak') drawOak(ctx, p, pal, fog, it.seed);
+    else if (it.kind === 'barn') drawBarn(ctx, p, pal, fog, it.seed);
+    else if (it.kind === 'hay') drawHay(ctx, p, pal, fog, it.seed);
+    else if (it.kind === 'church') drawChurch(ctx, p, pal, fog, dusk);
+    else if (it.kind === 'boat') drawBoat(ctx, p, pal, fog, dist);
     else if (it.kind === 'lighthouse') drawLighthouse(ctx, p, pal, fog, dusk);
     else drawWindmill(ctx, p, pal, fog, dist);
   }
@@ -242,6 +350,136 @@ function drawHouse(ctx, p, pal, fog, dusk, seed) {
   ctx.fillStyle = dusk > 0.35 ? 'rgba(255,196,92,0.95)' : fogged([90, 120, 150], pal, fog);
   ctx.fillRect(p.x - w * 0.3, p.y - h * 0.68, w * 0.18, h * 0.3);
   ctx.fillRect(p.x + w * 0.12, p.y - h * 0.68, w * 0.18, h * 0.3);
+}
+
+// A round-crowned oak, trunk first then three puffs of leaf.
+function drawOak(ctx, p, pal, fog, seed) {
+  const h = (58 + hash(seed * 3) * 26) * p.s * 0.16;
+  if (h < 4) return;
+  ctx.fillStyle = fogged([104, 74, 48], pal, fog);
+  ctx.beginPath();
+  ctx.moveTo(p.x - h * 0.05, p.y);
+  ctx.quadraticCurveTo(p.x - h * 0.02, p.y - h * 0.4, p.x - h * 0.16, p.y - h * 0.62);
+  ctx.lineTo(p.x - h * 0.08, p.y - h * 0.64);
+  ctx.quadraticCurveTo(p.x, p.y - h * 0.44, p.x + h * 0.1, p.y - h * 0.66);
+  ctx.lineTo(p.x + h * 0.17, p.y - h * 0.6);
+  ctx.quadraticCurveTo(p.x + h * 0.04, p.y - h * 0.38, p.x + h * 0.05, p.y);
+  ctx.closePath(); ctx.fill();
+  const leaf = hash(seed * 7) > 0.82 ? [196, 128, 52] : [62, 128, 62]; // the odd autumn oak
+  ctx.fillStyle = fogged(leaf, pal, fog);
+  for (const [dx, dy, r] of [[-0.24, -0.72, 0.3], [0.24, -0.74, 0.32], [0, -0.92, 0.38]]) {
+    ctx.beginPath();
+    ctx.arc(p.x + dx * h, p.y + dy * h, r * h, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = fogged(mixColor(leaf, [255, 240, 200], 0.28), pal, fog);
+  ctx.beginPath();
+  ctx.arc(p.x - h * 0.12, p.y - h * 0.98, h * 0.2, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// A red barn with a gambrel roof and white cross-braced doors.
+function drawBarn(ctx, p, pal, fog, seed) {
+  const w = 86 * p.s * 0.16, h = 46 * p.s * 0.16;
+  if (w < 5) return;
+  ctx.fillStyle = fogged([168, 62, 48], pal, fog);
+  ctx.fillRect(p.x - w / 2, p.y - h, w, h);
+  ctx.fillStyle = fogged([96, 70, 58], pal, fog);
+  ctx.beginPath();
+  ctx.moveTo(p.x - w * 0.58, p.y - h);
+  ctx.lineTo(p.x - w * 0.3, p.y - h * 1.42);
+  ctx.lineTo(p.x + w * 0.3, p.y - h * 1.42);
+  ctx.lineTo(p.x + w * 0.58, p.y - h);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = fogged([246, 240, 226], pal, fog);
+  ctx.lineWidth = Math.max(1, w * 0.025);
+  const dw = w * 0.34, dh = h * 0.72;
+  ctx.strokeRect(p.x - dw / 2, p.y - dh, dw, dh);
+  ctx.beginPath();
+  ctx.moveTo(p.x - dw / 2, p.y - dh); ctx.lineTo(p.x + dw / 2, p.y);
+  ctx.moveTo(p.x + dw / 2, p.y - dh); ctx.lineTo(p.x - dw / 2, p.y);
+  ctx.stroke();
+  void seed;
+}
+
+// Round hay bales dotted on the stubble, with spiral wrap lines.
+function drawHay(ctx, p, pal, fog, seed) {
+  const r = (17 + hash(seed) * 7) * p.s * 0.16;
+  if (r < 2.5) return;
+  ctx.fillStyle = fogged([226, 196, 110], pal, fog);
+  ctx.beginPath(); ctx.arc(p.x, p.y - r * 0.85, r, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = fogged([186, 152, 78], pal, fog);
+  ctx.lineWidth = Math.max(1, r * 0.09);
+  for (const f of [0.72, 0.46, 0.22]) {
+    ctx.beginPath(); ctx.arc(p.x, p.y - r * 0.85, r * f, 0, Math.PI * 2); ctx.stroke();
+  }
+  ctx.fillStyle = 'rgba(40,50,30,0.25)';
+  ctx.beginPath(); ctx.ellipse(p.x, p.y + 1, r * 1.05, r * 0.22, 0, 0, Math.PI * 2); ctx.fill();
+}
+
+// The village church: stone tower, spire, and a clock that catches dusk.
+function drawChurch(ctx, p, pal, fog, dusk) {
+  const w = 44 * p.s * 0.16, h = 118 * p.s * 0.16;
+  if (h < 9) return;
+  ctx.fillStyle = fogged([196, 188, 172], pal, fog);
+  ctx.fillRect(p.x - w / 2, p.y - h * 0.72, w, h * 0.72);
+  ctx.fillRect(p.x + w * 0.4, p.y - h * 0.4, w * 1.5, h * 0.4); // nave
+  ctx.fillStyle = fogged([110, 96, 88], pal, fog);
+  ctx.beginPath();
+  ctx.moveTo(p.x + w * 0.34, p.y - h * 0.4);
+  ctx.lineTo(p.x + w * 1.15, p.y - h * 0.58);
+  ctx.lineTo(p.x + w * 1.96, p.y - h * 0.4);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = fogged([74, 84, 96], pal, fog);
+  ctx.beginPath();
+  ctx.moveTo(p.x - w * 0.62, p.y - h * 0.72);
+  ctx.lineTo(p.x, p.y - h);
+  ctx.lineTo(p.x + w * 0.62, p.y - h * 0.72);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = dusk > 0.3 ? 'rgba(255,214,130,0.95)' : fogged([240, 238, 228], pal, fog);
+  ctx.beginPath(); ctx.arc(p.x, p.y - h * 0.6, w * 0.24, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = fogged([60, 56, 50], pal, fog);
+  ctx.lineWidth = Math.max(1, w * 0.04);
+  ctx.beginPath();
+  ctx.moveTo(p.x, p.y - h * 0.6); ctx.lineTo(p.x, p.y - h * 0.6 - w * 0.16);
+  ctx.moveTo(p.x, p.y - h * 0.6); ctx.lineTo(p.x + w * 0.12, p.y - h * 0.6 + w * 0.05);
+  ctx.stroke();
+}
+
+// A fishing boat on the river, sail up, wake trailing.
+function drawBoat(ctx, p, pal, fog, dist) {
+  const w = 62 * p.s * 0.16, h = 54 * p.s * 0.16;
+  if (w < 5) return;
+  const bob = Math.sin(dist * 0.02) * h * 0.05;
+  ctx.strokeStyle = 'rgba(250,252,248,0.55)';
+  ctx.lineWidth = Math.max(1, w * 0.04);
+  ctx.beginPath();
+  ctx.moveTo(p.x - w * 0.4, p.y + 2);
+  ctx.quadraticCurveTo(p.x, p.y + h * 0.16, p.x + w * 0.55, p.y + 2);
+  ctx.stroke();
+  ctx.fillStyle = fogged([122, 78, 50], pal, fog);
+  ctx.beginPath();
+  ctx.moveTo(p.x - w * 0.5, p.y - h * 0.22 + bob);
+  ctx.lineTo(p.x + w * 0.5, p.y - h * 0.22 + bob);
+  ctx.lineTo(p.x + w * 0.32, p.y + bob);
+  ctx.lineTo(p.x - w * 0.32, p.y + bob);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = fogged([80, 60, 42], pal, fog);
+  ctx.lineWidth = Math.max(1.2, w * 0.035);
+  ctx.beginPath();
+  ctx.moveTo(p.x, p.y - h * 0.22 + bob); ctx.lineTo(p.x, p.y - h * 1.25 + bob);
+  ctx.stroke();
+  ctx.fillStyle = fogged([250, 246, 234], pal, fog);
+  ctx.beginPath();
+  ctx.moveTo(p.x + w * 0.04, p.y - h * 1.22 + bob);
+  ctx.quadraticCurveTo(p.x + w * 0.52, p.y - h * 0.72 + bob, p.x + w * 0.04, p.y - h * 0.3 + bob);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = fogged([200, 72, 52], pal, fog);
+  ctx.beginPath();
+  ctx.moveTo(p.x, p.y - h * 1.25 + bob);
+  ctx.lineTo(p.x - w * 0.3, p.y - h * 1.13 + bob);
+  ctx.lineTo(p.x, p.y - h * 1.04 + bob);
+  ctx.closePath(); ctx.fill();
 }
 
 function drawLighthouse(ctx, p, pal, fog, dusk) {
