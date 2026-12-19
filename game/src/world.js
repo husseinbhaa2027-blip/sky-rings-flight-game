@@ -100,12 +100,34 @@ function cloud(ctx, x, y, s) {
 }
 
 // Layered mountain silhouettes on the horizon.
-export function drawMountains(ctx, pal, camX, dusk) {
+export function drawMountains(ctx, pal, camX, dusk, biome = 'isles') {
+  const snow = biome === 'snow';
+  const city = biome === 'city';
   const layers = [
-    { base: VIEW.horizon + 6, amp: 92, col: mixColor(pal[5], pal[1], 0.55), par: 18, seed: 41 },
-    { base: VIEW.horizon + 16, amp: 64, col: mixColor(pal[5], pal[1], 0.28), par: 34, seed: 97 },
-    { base: VIEW.horizon + 30, amp: 40, col: pal[5], par: 58, seed: 13 },
+    { base: VIEW.horizon + 6, amp: snow ? 150 : 92, col: snow ? mixColor([120, 150, 190], pal[1], 0.35) : mixColor(pal[5], pal[1], 0.55), par: 18, seed: 41 },
+    { base: VIEW.horizon + 16, amp: snow ? 104 : 64, col: snow ? mixColor([96, 128, 172], pal[1], 0.2) : mixColor(pal[5], pal[1], 0.28), par: 34, seed: 97 },
+    { base: VIEW.horizon + 30, amp: snow ? 66 : 40, col: snow ? [78, 108, 150] : pal[5], par: 58, seed: 13 },
   ];
+  if (city) {
+    // A skyline silhouette instead of hills: towers with lit windows.
+    for (const [par, base, col, seed] of [[22, VIEW.horizon + 14, mixColor([52, 64, 96], pal[1], 0.4), 7], [46, VIEW.horizon + 30, [38, 48, 76], 19]]) {
+      for (let x = -60; x < VIEW.w + 60; x += 34) {
+        const wx = Math.floor((x + camX * par) / 34);
+        const h = 34 + hash(wx * 13 + seed) * 118;
+        const w = 26 + hash(wx * 7 + seed) * 14;
+        ctx.fillStyle = css(col);
+        ctx.fillRect(x, base - h, w, h);
+        if (hash(wx * 3 + seed) > 0.7) ctx.fillRect(x + w * 0.42, base - h - 12, 3, 12);
+        ctx.fillStyle = 'rgba(255,205,110,0.9)';
+        for (let wy = base - h + 8; wy < base - 8; wy += 11) {
+          for (let wxp = x + 4; wxp < x + w - 4; wxp += 8) {
+            if (hash(wx * 101 + wy * 3 + wxp) > 0.55) ctx.fillRect(wxp, wy, 3.4, 4.6);
+          }
+        }
+      }
+    }
+    return;
+  }
   for (const L of layers) {
     ctx.fillStyle = css(L.col);
     ctx.beginPath();
@@ -119,13 +141,14 @@ export function drawMountains(ctx, pal, camX, dusk) {
     ctx.lineTo(VIEW.w + 20, L.base);
     ctx.closePath();
     ctx.fill();
-    // Snowy caps catch the light on the far layer.
-    if (L.seed === 41) {
+    // Snowy caps catch the light on the far layer; in the snow biome
+    // every layer wears white down to its shoulders.
+    if (L.seed === 41 || snow) {
       ctx.fillStyle = css(mixColor([255, 255, 255], [255, 200, 170], dusk), 0.85);
       for (let x = 30; x < VIEW.w; x += 148) {
         const wx = x + camX * L.par;
         const h = Math.abs(Math.sin(wx * 0.004 + L.seed)) * L.amp;
-        if (h > L.amp * 0.72) {
+        if (h > L.amp * (snow ? 0.42 : 0.72)) {
           ctx.beginPath();
           ctx.moveTo(x - 15, L.base - h + 17);
           ctx.lineTo(x, L.base - h - 2);
@@ -152,8 +175,10 @@ export function project(x, y, z, cam) {
 
 // The ground: perspective rows of patchwork fields with a river and road
 // winding through, drawn far-to-near so nearer rows overlap correctly.
-export function drawGround(ctx, pal, cam, dist) {
-  ctx.fillStyle = css(mixColor(pal[4], pal[1], 0.35));
+export function drawGround(ctx, pal, cam, dist, biome = 'isles') {
+  const snow = biome === 'snow';
+  const city = biome === 'city';
+  ctx.fillStyle = css(snow ? mixColor([214, 230, 244], pal[1], 0.3) : city ? mixColor([70, 80, 100], pal[1], 0.3) : mixColor(pal[4], pal[1], 0.35));
   ctx.fillRect(0, VIEW.horizon + 18, VIEW.w, VIEW.h - VIEW.horizon);
   const rows = 26;
   for (let r = rows - 1; r >= 0; r--) {
@@ -179,6 +204,17 @@ export function drawGround(ctx, pal, cam, dist) {
       else if (pick > 0.78) col = mixColor([150, 128, 196], pal[3], 0.35); // lavender
       else if (pick > 0.7) col = mixColor([146, 104, 72], pal[4], 0.3);   // ploughed
       else if (pick < 0.1) col = mixColor(pal[4], [46, 96, 54], 0.5);      // woodland
+      if (snow) {
+        // Snowfields: blue-shadowed drifts, frozen ponds, dark pine stands.
+        col = (segFar + c) % 2 === 0 ? [232, 240, 248] : [206, 222, 240];
+        if (pick > 0.84) col = [168, 200, 228];        // frozen pond
+        else if (pick < 0.16) col = [70, 104, 96];     // pine stand
+        else if (pick > 0.68) col = [244, 248, 252];   // fresh drift
+      } else if (city) {
+        // City blocks: rooftops and streets in slate, brick and concrete.
+        col = [[88, 96, 112], [104, 92, 88], [76, 86, 104], [96, 102, 96]][Math.floor(pick * 4) % 4];
+        if (pick > 0.9) col = [60, 110, 84];           // a pocket park
+      }
       const shade = clamp(1 - r / (rows * 1.7), 0.55, 1);
       ctx.fillStyle = css(mixColor(col, pal[1], 1 - shade));
       ctx.beginPath();
@@ -197,8 +233,21 @@ export function drawGround(ctx, pal, cam, dist) {
           ctx.stroke();
         }
       }
-      // Hedgerow along the left edge of each field.
-      ctx.strokeStyle = css(mixColor([40, 92, 52], pal[1], 1 - shade), 0.8);
+      // Lit windows stipple the near city blocks at dusk.
+      if (city && r < 8) {
+        ctx.fillStyle = 'rgba(255,205,110,0.85)';
+        for (let wi = 0; wi < 7; wi++) {
+          const f = hash(segFar * 57 + c * 19 + wi * 3);
+          if (f < 0.45) continue;
+          const wxp = lerp(pFarL.x, pNearL.x, wi / 7) + f * (pNearR.x - pNearL.x) * 0.7;
+          const wyp = lerp(yFar, yNear, (wi % 3) / 3 + 0.2);
+          const ws = clamp(160 / zNear, 1, 4.5);
+          ctx.fillRect(wxp, wyp, ws, ws * 1.3);
+        }
+      }
+      // Hedgerow along the left edge of each field (a street in the city,
+      // a wind-scoured ridge in the snow).
+      ctx.strokeStyle = css(mixColor(city ? [46, 52, 66] : snow ? [176, 198, 224] : [40, 92, 52], pal[1], 1 - shade), 0.8);
       ctx.lineWidth = clamp(90 / zNear, 1, 5);
       ctx.beginPath();
       ctx.moveTo(pFarL.x, yFar); ctx.lineTo(pNearL.x, yNear);
@@ -264,7 +313,9 @@ export function drawGround(ctx, pal, cam, dist) {
 
 // Pine trees, harbour houses and the lighthouse, placed by world segment so
 // they stream past at the right speed and scale.
-export function drawScenery(ctx, pal, cam, dist, dusk) {
+export function drawScenery(ctx, pal, cam, dist, dusk, biome = 'isles') {
+  const snow = biome === 'snow';
+  const city = biome === 'city';
   const items = [];
   const firstSeg = Math.floor(dist / 160);
   for (let seg = firstSeg; seg < firstSeg + 22; seg++) {
@@ -274,8 +325,10 @@ export function drawScenery(ctx, pal, cam, dist, dusk) {
       const h = hash(seg * 17 + k * 101);
       const x = (h - 0.5) * 2100 + (k - 1.5) * 460;
       if (Math.abs(x) < 190) continue; // keep the flight line clear
-      const kind = h > 0.9 ? 'barn' : h > 0.8 ? 'house' : h > 0.68 ? 'oak'
+      let kind = h > 0.9 ? 'barn' : h > 0.8 ? 'house' : h > 0.68 ? 'oak'
         : h > 0.6 ? 'hay' : 'pine';
+      if (city) kind = h > 0.42 ? 'tower' : h > 0.3 ? 'house' : 'pine';
+      else if (snow) kind = h > 0.93 ? 'cabin' : 'pine';
       items.push({ z: z + h * 90, x, kind, seed: seg * 3 + k });
     }
     // A little village gathers now and then: houses around a church tower.
@@ -303,7 +356,9 @@ export function drawScenery(ctx, pal, cam, dist, dusk) {
     const p = project(it.x, 0, it.z, cam);
     if (p.x < -160 || p.x > VIEW.w + 160) continue;
     const fog = clamp(it.z / 2600, 0, 0.75);
-    if (it.kind === 'pine') drawPine(ctx, p, pal, fog, it.seed);
+    if (it.kind === 'tower') drawTower(ctx, p, pal, fog, dusk, it.seed);
+    else if (it.kind === 'cabin') drawCabin(ctx, p, pal, fog, dusk);
+    else if (it.kind === 'pine') drawPine(ctx, p, pal, fog, it.seed, snow);
     else if (it.kind === 'house') drawHouse(ctx, p, pal, fog, dusk, it.seed);
     else if (it.kind === 'oak') drawOak(ctx, p, pal, fog, it.seed);
     else if (it.kind === 'barn') drawBarn(ctx, p, pal, fog, it.seed);
@@ -317,12 +372,12 @@ export function drawScenery(ctx, pal, cam, dist, dusk) {
 
 function fogged(col, pal, fog) { return css(mixColor(col, pal[1], fog)); }
 
-function drawPine(ctx, p, pal, fog, seed) {
+function drawPine(ctx, p, pal, fog, seed, snow = false) {
   const hgt = (46 + hash(seed) * 30) * p.s * 0.16;
   if (hgt < 3) return;
   ctx.fillStyle = fogged([96, 66, 44], pal, fog);
   ctx.fillRect(p.x - hgt * 0.04, p.y - hgt * 0.18, hgt * 0.08, hgt * 0.18);
-  ctx.fillStyle = fogged([38, 102, 58], pal, fog);
+  ctx.fillStyle = fogged(snow ? [44, 92, 84] : [38, 102, 58], pal, fog);
   for (let i = 0; i < 3; i++) {
     const w = hgt * (0.52 - i * 0.13);
     const yBase = p.y - hgt * (0.14 + i * 0.26);
@@ -331,7 +386,78 @@ function drawPine(ctx, p, pal, fog, seed) {
     ctx.lineTo(p.x, yBase - hgt * 0.42);
     ctx.lineTo(p.x + w / 2, yBase);
     ctx.closePath(); ctx.fill();
+    if (snow) {
+      // Snow resting on each bough.
+      ctx.fillStyle = fogged([240, 246, 252], pal, fog);
+      ctx.beginPath();
+      ctx.moveTo(p.x - w * 0.3, yBase - hgt * 0.17);
+      ctx.lineTo(p.x, yBase - hgt * 0.42);
+      ctx.lineTo(p.x + w * 0.3, yBase - hgt * 0.17);
+      ctx.quadraticCurveTo(p.x, yBase - hgt * 0.08, p.x - w * 0.3, yBase - hgt * 0.17);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = fogged([44, 92, 84], pal, fog);
+    }
   }
+}
+
+// A city tower block: flat roof, water tank, windows lit for the evening.
+function drawTower(ctx, p, pal, fog, dusk, seed) {
+  const w = (56 + hash(seed) * 30) * p.s * 0.16;
+  const h = (120 + hash(seed * 3) * 130) * p.s * 0.16;
+  if (w < 5) return;
+  const body = [[96, 104, 122], [122, 104, 96], [84, 96, 116]][seed % 3];
+  ctx.fillStyle = fogged(body, pal, fog);
+  ctx.fillRect(p.x - w / 2, p.y - h, w, h);
+  ctx.fillStyle = fogged(mixColor(body, [30, 34, 48], 0.45), pal, fog);
+  ctx.fillRect(p.x - w / 2, p.y - h, w, Math.max(2, h * 0.035));
+  // Rooftop water tank and a blinking beacon.
+  ctx.fillStyle = fogged([140, 96, 64], pal, fog);
+  ctx.fillRect(p.x + w * 0.14, p.y - h - h * 0.09, w * 0.24, h * 0.09);
+  ctx.fillStyle = 'rgba(255,80,70,0.95)';
+  ctx.beginPath(); ctx.arc(p.x - w * 0.3, p.y - h - 3, Math.max(1.4, w * 0.035), 0, Math.PI * 2); ctx.fill();
+  const cols = Math.max(2, Math.floor(w / 11));
+  const rows = Math.max(3, Math.floor(h / 15));
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const lit = hash(seed * 31 + r * 7 + c * 13) > (dusk > 0.4 ? 0.42 : 0.78);
+      ctx.fillStyle = lit ? 'rgba(255,205,110,0.95)' : fogged([52, 64, 84], pal, fog);
+      ctx.fillRect(p.x - w / 2 + 4 + c * (w - 8) / cols, p.y - h + 7 + r * (h - 12) / rows,
+        Math.max(1.6, w / cols * 0.5), Math.max(2, h / rows * 0.5));
+    }
+  }
+}
+
+// A snowed-in log cabin, chimney smoking, one window glowing.
+function drawCabin(ctx, p, pal, fog, dusk) {
+  const w = 62 * p.s * 0.16, h = 36 * p.s * 0.16;
+  if (w < 5) return;
+  ctx.fillStyle = fogged([122, 88, 58], pal, fog);
+  ctx.fillRect(p.x - w / 2, p.y - h, w, h);
+  ctx.strokeStyle = fogged([92, 64, 40], pal, fog);
+  ctx.lineWidth = Math.max(1, h * 0.05);
+  for (let i = 1; i < 4; i++) {
+    ctx.beginPath();
+    ctx.moveTo(p.x - w / 2, p.y - h * i / 4);
+    ctx.lineTo(p.x + w / 2, p.y - h * i / 4);
+    ctx.stroke();
+  }
+  ctx.fillStyle = fogged([240, 246, 252], pal, fog);
+  ctx.beginPath();
+  ctx.moveTo(p.x - w * 0.64, p.y - h);
+  ctx.lineTo(p.x, p.y - h * 1.7);
+  ctx.lineTo(p.x + w * 0.64, p.y - h);
+  ctx.quadraticCurveTo(p.x, p.y - h * 1.18, p.x - w * 0.64, p.y - h);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = fogged([96, 92, 90], pal, fog);
+  ctx.fillRect(p.x + w * 0.24, p.y - h * 1.62, w * 0.13, h * 0.42);
+  ctx.fillStyle = 'rgba(248,250,252,0.75)';
+  for (let i = 0; i < 3; i++) {
+    ctx.beginPath();
+    ctx.arc(p.x + w * 0.3 + i * w * 0.07, p.y - h * (1.78 + i * 0.3), w * (0.07 + i * 0.035), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = dusk > 0.3 ? 'rgba(255,196,92,0.95)' : fogged([90, 120, 150], pal, fog);
+  ctx.fillRect(p.x - w * 0.14, p.y - h * 0.66, w * 0.24, h * 0.34);
 }
 
 function drawHouse(ctx, p, pal, fog, dusk, seed) {

@@ -3,7 +3,7 @@
 // and a gusty crosswind. Keyboard and mouse, chase view, three legs.
 
 import { VIEW, clamp, lerp, paletteAt, drawSky, drawMountains, drawGround, drawScenery, drawRunway, project, hash } from './world.js';
-import { drawPlane, drawTrail } from './plane.js';
+import { drawPlane, drawTrail, LIVERIES } from './plane.js';
 import { drawCompass, drawTape, drawMissionCard, drawClock, drawBottomPanel, drawBanner } from './hud.js';
 import { drawCockpit } from './cockpit.js';
 
@@ -12,10 +12,13 @@ const ctx = canvas.getContext('2d');
 const params = new URLSearchParams(location.search);
 
 const LEGS = [
-  { name: 'LEG 1 · HARBOUR GATE', title: 'Thread the harbour rings', rings: 6, wind: 6, dusk0: 0.08, dusk1: 0.34 },
-  { name: 'LEG 2 · LIGHTHOUSE TURN', title: 'Round the lighthouse', rings: 7, wind: 11, dusk0: 0.34, dusk1: 0.66 },
-  { name: 'LEG 3 · DUSK DELIVERY', title: 'Beat the dark home', rings: 8, wind: 16, dusk0: 0.66, dusk1: 1.0 },
+  { name: 'LEG 1 · HARBOUR GATE', title: 'Thread the harbour rings', rings: 6, wind: 6, dusk0: 0.05, dusk1: 0.24, biome: 'isles', par: 150 },
+  { name: 'LEG 2 · LIGHTHOUSE TURN', title: 'Round the lighthouse', rings: 7, wind: 11, dusk0: 0.24, dusk1: 0.44, biome: 'isles', par: 165 },
+  { name: 'LEG 3 · STORM POST', title: 'Through the thunderheads', rings: 8, wind: 19, dusk0: 0.44, dusk1: 0.64, biome: 'isles', par: 180, storm: true },
+  { name: 'LEG 4 · SNOWLINE PASS', title: 'Over the white mountains', rings: 8, wind: 14, dusk0: 0.6, dusk1: 0.82, biome: 'snow', par: 180 },
+  { name: 'LEG 5 · CITY LIGHTS', title: 'Last drop over the city', rings: 9, wind: 12, dusk0: 0.82, dusk1: 1.0, biome: 'city', par: 195 },
 ];
+const TOTAL_RINGS = LEGS.reduce((a, l) => a + l.rings, 0);
 
 const S = {
   mode: 'menu',           // menu | fly | landed | crashed | done
@@ -42,14 +45,25 @@ const S = {
   view: 'chase',          // chase | cockpit (C toggles)
   steer: 0, climbIn: 0,
   streaks: [], leaves: [],
-  stats: { ringsHit: 0, ringsSeen: 0, centred: 0, landings: 0, gentle: 0 },
+  stats: { ringsHit: 0, ringsSeen: 0, centred: 0, landings: 0, gentle: 0, nearMiss: 0, onTime: 0 },
   best: 0,
+  traffic: [],            // other mail planes sharing the sky
+  boost: 1, boosting: false, fov: 0,
+  rollT: 0, rollDir: 1, loopT: 0, lastTap: { dir: 0, t: -9 }, lastClimbTap: -9,
+  gForce: 0, beat: 0, nextNote: 0, musicStep: 0,
+  legTime: 0, parLeft: 0, parExpired: false,
+  lightning: 0, bolt: null, nextBolt: 4,
+  livery: 0,
+  scores: [],             // local best-sorties table
 };
 try { S.best = Number(localStorage.getItem('ember-isles-best') || 0) || 0; } catch { S.best = 0; }
+try { S.livery = clamp(Number(localStorage.getItem('ember-isles-livery') || 0) || 0, 0, LIVERIES.length - 1); } catch { S.livery = 0; }
+try { S.scores = JSON.parse(localStorage.getItem('ember-isles-scores') || '[]'); } catch { S.scores = []; }
+if (!Array.isArray(S.scores)) S.scores = [];
 
 function makeRings(leg) {
   const rings = [];
-  let z = 900;
+  let z = 680;
   for (let i = 0; i < leg.rings; i++) {
     rings.push({
       z,
@@ -71,7 +85,8 @@ function startLeg(i) {
   S.legLength = made.length;
   S.ringIdx = 0;
   S.dist = 0; S.x = 0; S.alt = 240; S.vx = 0; S.valt = 0;
-  S.speed = 46; S.throttle = 0.62; S.heading = 18 + i * 24;
+  S.speed = 58; S.throttle = 0.8; S.heading = 18 + i * 24;
+  S.boost = 1; S.rollT = 0; S.loopT = 0;
   S.fuel = Math.min(1, S.fuel + 0.45);
   S.hull = Math.min(1, S.hull + 0.3);
   S.windKt = leg.wind;
@@ -90,14 +105,33 @@ function startLeg(i) {
   for (let k = 0; k < 5; k++) {
     S.birds.push({ z: 800 + k * 1900, x: (hash(k * 41) - 0.5) * 700, alt: 260 + hash(k * 3) * 160, ph: hash(k) * 6 });
   }
+  // Fellow mail planes on the same route: same direction, their own pace
+  // and paint. A close pass earns a wave and a bonus; a touch hurts.
+  S.traffic = [];
+  for (let k = 0; k < 4; k++) {
+    S.traffic.push({
+      z: 1800 + k * (made.length / 4) + hash(k * 23 + i) * 900,
+      x: (hash(k * 37 + i * 5) - 0.5) * 760,
+      alt: 210 + hash(k * 11 + i) * 220,
+      speed: 34 + hash(k * 7) * 26,
+      bank: 0, ph: hash(k * 3) * 6,
+      livery: (k + i + 1) % LIVERIES.length,
+      counted: false,
+    });
+  }
+  S.legTime = 0;
+  S.parLeft = leg.par;
+  S.parExpired = false;
+  S.nextBolt = 2.5 + Math.random() * 4;
+  S.lightning = 0; S.bolt = null;
   S.mode = 'fly';
-  banner(leg.name, `${leg.title} — ${leg.rings} rings, then land her home`);
+  banner(leg.name, `${leg.title} — ${leg.rings} rings, land inside ${leg.par}s for the time bonus`);
 }
 
 function startGame() {
-  S.score = 0; S.combo = 1; S.bestCombo = 1;
+  S.score = 0; S.combo = 1; S.bestCombo = 1; S.scoreSaved = false;
   S.fuel = 1; S.hull = 1;
-  S.stats = { ringsHit: 0, ringsSeen: 0, centred: 0, landings: 0, gentle: 0 };
+  S.stats = { ringsHit: 0, ringsSeen: 0, centred: 0, landings: 0, gentle: 0, nearMiss: 0, onTime: 0 };
   startLeg(0);
 }
 
@@ -105,6 +139,20 @@ function saveBest() {
   if (S.score > S.best) {
     S.best = S.score;
     try { localStorage.setItem('ember-isles-best', String(S.best)); } catch { /* private mode */ }
+  }
+  // The hangar-wall table: five best sorties, kept on this machine.
+  if (S.score > 0 && !S.scoreSaved) {
+    S.scoreSaved = true;
+    S.scores.push({
+      score: S.score,
+      grade: gradeFor(S.score)[0],
+      rings: `${S.stats.ringsHit}/${TOTAL_RINGS}`,
+      leg: S.leg + 1,
+      when: new Date().toISOString().slice(0, 10),
+    });
+    S.scores.sort((a, b) => b.score - a.score);
+    S.scores = S.scores.slice(0, 5);
+    try { localStorage.setItem('ember-isles-scores', JSON.stringify(S.scores)); } catch { /* private mode */ }
   }
 }
 
@@ -187,13 +235,48 @@ function fuelWarning() {
 
 // ---- input ----
 const keys = new Set();
+function startRoll(dir) {
+  if (S.mode !== 'fly' || S.rollT > 0 || S.loopT > 0) return;
+  S.rollT = 0.0001; S.rollDir = dir;
+  S.score += 40;
+  popup(planeScreenX(), planeScreenY() - 150, 'BARREL ROLL +40', '#8ff0d8');
+  tone(520, 0.32, 'sine', 0.13, dir * 420);
+}
+function startLoop() {
+  if (S.mode !== 'fly' || S.loopT > 0 || S.rollT > 0 || S.speed < 40) return;
+  S.loopT = 0.0001;
+  S.score += 80;
+  popup(planeScreenX(), planeScreenY() - 150, 'LOOP-THE-LOOP +80', '#ffd98a');
+  tone(392, 0.5, 'sine', 0.14, 520);
+}
+
 addEventListener('keydown', e => {
+  if (!e.repeat && S.mode === 'fly') {
+    const dir = (e.code === 'ArrowLeft' || e.code === 'KeyA') ? -1
+      : (e.code === 'ArrowRight' || e.code === 'KeyD') ? 1 : 0;
+    if (dir) {
+      if (S.lastTap.dir === dir && S.time - S.lastTap.t < 0.32) startRoll(dir);
+      S.lastTap = { dir, t: S.time };
+    }
+    if (e.code === 'KeyR') startRoll(S.steer < 0 ? -1 : 1);
+    if (e.code === 'KeyL') startLoop();
+    if (e.code === 'ArrowUp' || e.code === 'KeyW') {
+      if (S.time - S.lastClimbTap < 0.32) startLoop();
+      S.lastClimbTap = S.time;
+    }
+  }
   keys.add(e.code);
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
   ensureAudio();
   if (e.code === 'Space' || e.code === 'Enter') {
     if (S.mode === 'menu' || S.mode === 'done' || S.mode === 'crashed') startGame();
     else if (S.mode === 'landed') nextAfterLanding();
+  }
+  if (S.mode === 'menu' && (e.code === 'ArrowLeft' || e.code === 'ArrowRight' || e.code === 'KeyA' || e.code === 'KeyD')) {
+    const dir = (e.code === 'ArrowRight' || e.code === 'KeyD') ? 1 : -1;
+    S.livery = (S.livery + dir + LIVERIES.length) % LIVERIES.length;
+    try { localStorage.setItem('ember-isles-livery', String(S.livery)); } catch { /* private mode */ }
+    tone(440 + S.livery * 60, 0.12, 'triangle', 0.1);
   }
   if (e.code === 'KeyP' && S.mode === 'fly') S.paused = !S.paused;
   if (e.code === 'KeyM') { S.muted = !S.muted; if (engineGain) engineGain.gain.value = 0; if (windGain) windGain.gain.value = 0; }
@@ -212,8 +295,21 @@ canvas.addEventListener('pointermove', e => {
     y: (e.clientY - r.top) / r.height * VIEW.h,
   };
 });
-canvas.addEventListener('pointerdown', () => {
+canvas.addEventListener('pointerdown', e => {
   ensureAudio();
+  const r = canvas.getBoundingClientRect();
+  const mx = (e.clientX - r.left) / r.width * VIEW.w;
+  const my = (e.clientY - r.top) / r.height * VIEW.h;
+  if (S.mode === 'menu' && my > 588 && my < 632) {
+    // Paint swatches row: clicking one repaints her instead of launching.
+    const idx = Math.floor((mx - (VIEW.w / 2 - LIVERIES.length * 34)) / 68);
+    if (idx >= 0 && idx < LIVERIES.length) {
+      S.livery = idx;
+      try { localStorage.setItem('ember-isles-livery', String(S.livery)); } catch { /* private mode */ }
+      tone(440 + S.livery * 60, 0.12, 'triangle', 0.1);
+      return;
+    }
+  }
   if (S.mode === 'menu' || S.mode === 'done' || S.mode === 'crashed') startGame();
   else if (S.mode === 'landed') nextAfterLanding();
 });
@@ -254,6 +350,14 @@ function step(dt) {
   }
 
   const leg = LEGS[S.leg];
+  // The delivery clock: land inside par for a bonus that melts by the second.
+  S.legTime += dt;
+  S.parLeft = leg.par - S.legTime;
+  if (S.parLeft <= 0 && !S.parExpired) {
+    S.parExpired = true;
+    banner('LATE FOR THE POST', 'No time bonus this leg — the rings still count');
+    tone(330, 0.35, 'triangle', 0.12, -80);
+  }
   // Steering: arrows/A,D bank her; mouse position leans her toward it.
   let steer = 0, climb = 0;
   if (keys.has('ArrowLeft') || keys.has('KeyA')) steer -= 1;
@@ -264,7 +368,11 @@ function step(dt) {
     steer = clamp((S.mouse.x - VIEW.w / 2) / 330, -1, 1);
     climb = clamp((VIEW.h * 0.52 - S.mouse.y) / 240, -1, 1);
   }
-  if (keys.has('ShiftLeft') || keys.has('ShiftRight')) S.throttle = clamp(S.throttle + dt * 0.55, 0.12, 1);
+  // BOOST: hold Shift to burn the nitro — FOV kicks, wind screams.
+  S.boosting = (keys.has('ShiftLeft') || keys.has('ShiftRight')) && S.boost > 0.02;
+  if (S.boosting) S.boost = Math.max(0, S.boost - dt * 0.34);
+  else S.boost = Math.min(1, S.boost + dt * 0.045);
+  S.fov = lerp(S.fov, S.boosting ? 1 : 0, 1 - Math.exp(-dt * 5));
   if (keys.has('ControlLeft') || keys.has('KeyZ')) S.throttle = clamp(S.throttle - dt * 0.55, 0.12, 1);
   if (keys.has('KeyQ')) S.throttle = clamp(S.throttle - dt * 0.8, 0.12, 1);
   if (keys.has('KeyE')) S.throttle = clamp(S.throttle + dt * 0.8, 0.12, 1);
@@ -275,14 +383,22 @@ function step(dt) {
   S.gust = Math.sin(S.time * 0.7) * 0.6 + Math.sin(S.time * 1.9 + 2) * 0.4;
   const windPush = (S.windKt * 0.55) * (0.55 + 0.45 * S.gust);
 
-  S.bank = lerp(S.bank, steer * 0.62, 1 - Math.exp(-dt * 5));
-  S.pitch = lerp(S.pitch, climb * 0.5, 1 - Math.exp(-dt * 4));
+  S.bank = lerp(S.bank, steer * 0.72, 1 - Math.exp(-dt * 7.5));
+  S.pitch = lerp(S.pitch, climb * 0.55, 1 - Math.exp(-dt * 6));
   S.heading = (S.heading + steer * dt * 7 + 360) % 360;
 
-  const targetSpeed = 24 + S.throttle * 58 - climb * 7;
-  S.speed = lerp(S.speed, targetSpeed, 1 - Math.exp(-dt * 0.9));
-  S.vx = lerp(S.vx, steer * 58 + windPush, 1 - Math.exp(-dt * 2.2));
-  S.valt = lerp(S.valt, climb * 26 - (S.speed < 30 ? 9 : 0), 1 - Math.exp(-dt * 2.4));
+  const targetSpeed = 24 + S.throttle * 58 - climb * 7 + (S.boosting ? 34 : 0);
+  S.speed = lerp(S.speed, targetSpeed, 1 - Math.exp(-dt * (S.boosting ? 1.8 : 0.9)));
+  S.vx = lerp(S.vx, steer * 68 + windPush, 1 - Math.exp(-dt * 3.1));
+  S.valt = lerp(S.valt, climb * 31 - (S.speed < 30 ? 9 : 0), 1 - Math.exp(-dt * 3.2));
+  S.gForce = lerp(S.gForce, climb, 1 - Math.exp(-dt * 2.6));
+  // Aerobatics timers.
+  if (S.rollT > 0) { S.rollT += dt / 0.72; if (S.rollT >= 1) S.rollT = 0; }
+  if (S.loopT > 0) {
+    S.loopT += dt / 1.15;
+    S.alt += Math.sin(S.loopT * Math.PI) * dt * 46;
+    if (S.loopT >= 1) S.loopT = 0;
+  }
   S.x = clamp(S.x + S.vx * dt, -720, 720);
   S.alt += S.valt * dt;
   S.dist += S.speed * dt;
@@ -333,6 +449,9 @@ function step(dt) {
       S.combo = Math.min(9, S.combo + 1);
       S.bestCombo = Math.max(S.bestCombo, S.combo);
       S.fuel = Math.min(1, S.fuel + 0.035);
+      S.boost = Math.min(1, S.boost + (centred ? 0.3 : 0.18));
+      if (S.combo >= 4) banner(S.combo >= 7 ? 'ON FIRE! ×' + S.combo : 'STREAK ×' + S.combo,
+        S.combo >= 7 ? 'Blue flame — do not miss now' : 'The tail is burning gold');
     } else {
       ring.missed = true;
       S.combo = 1;
@@ -362,6 +481,59 @@ function step(dt) {
     }
   }
 
+  // Traffic: fellow mail planes weaving along the route. Passing close
+  // without touching earns a wave bonus; touching costs hull.
+  for (const t of S.traffic) {
+    t.z += t.speed * dt;
+    t.x += Math.sin(S.time * 0.55 + t.ph) * dt * 14;
+    t.alt += Math.cos(S.time * 0.4 + t.ph) * dt * 6;
+    t.bank = Math.sin(S.time * 0.55 + t.ph) * 0.3;
+    const dz = t.z - S.dist;
+    if (!t.counted && Math.abs(dz) < 30) {
+      const off = Math.hypot(S.x - t.x, S.alt - t.alt);
+      if (off < 46) {
+        t.counted = true;
+        hurt(0.18, 'MID-AIR TOUCH!', 'Paint swapped with a fellow postie — hull is hurting');
+      } else if (off < 150) {
+        t.counted = true;
+        S.stats.nearMiss++;
+        const pts = 120 * S.combo;
+        S.score += pts;
+        S.boost = Math.min(1, S.boost + 0.22);
+        popup(planeScreenX(), planeScreenY() - 130, `NEAR MISS +${pts}`, '#8ff0d8');
+        tone(880, 0.2, 'sine', 0.12, 220);
+      }
+    }
+    if (dz < -600) { // recycle ahead so the sky never empties
+      t.z = S.dist + 3400 + Math.random() * 1600;
+      t.x = (Math.random() - 0.5) * 820;
+      t.alt = 200 + Math.random() * 240;
+      t.counted = false;
+    }
+  }
+
+  // Storm leg: lightning cracks the sky open every few seconds.
+  if (leg.storm) {
+    S.nextBolt -= dt;
+    if (S.nextBolt <= 0) {
+      S.nextBolt = 2.2 + Math.random() * 4.5;
+      S.lightning = 1;
+      const bx = 140 + Math.random() * (VIEW.w - 280);
+      S.bolt = [{ x: bx, y: 30 }];
+      let cx = bx, cy = 30;
+      while (cy < VIEW.horizon + 40) {
+        cx += (Math.random() - 0.5) * 90;
+        cy += 34 + Math.random() * 46;
+        S.bolt.push({ x: cx, y: cy });
+      }
+      S.shake = Math.max(S.shake, 0.35);
+      // Thunder: a low rolling rumble a breath after the flash.
+      setTimeout(() => tone(58, 1.1, 'sawtooth', 0.16, -26), 260);
+      setTimeout(() => tone(44, 1.4, 'triangle', 0.14, -14), 420);
+    }
+  }
+  S.lightning = Math.max(0, S.lightning - dt * 3.2);
+
   // End of leg without landing: you overfly the field and must circle.
   if (S.dist > S.legLength + 900 && S.mode === 'fly') {
     banner('YOU OVERFLEW THE FIELD', 'Turning her around — one more approach');
@@ -377,6 +549,31 @@ function step(dt) {
   }
   if (S.hull < 0.4 && Math.random() < 0.6) {
     S.trail.push({ x: planeScreenX() + 24, y: planeScreenY() - 60, r: 8, a: 0.32, t: 0 });
+  }
+  // Streak fire: combo 4+ burns gold, 7+ burns blue. Boost flames too.
+  if (S.combo >= 4 || S.boosting) {
+    const hot = S.combo >= 7;
+    for (let i = 0; i < 3; i++) {
+      S.sparks.push({
+        x: planeScreenX() + (Math.random() - 0.5) * 26,
+        y: planeScreenY() + 52 + Math.random() * 16,
+        vx: (Math.random() - 0.5) * 70 - S.vx * 0.7,
+        vy: 190 + Math.random() * 150 + (S.boosting ? 160 : 0),
+        t: 0, color: hot ? '#6fd8ff' : (Math.random() < 0.5 ? '#ffb84d' : '#ff7a3c'),
+      });
+    }
+  }
+  if (S.boosting) {
+    for (let i = 0; i < 3; i++) {
+      const side = Math.random() < 0.5 ? -1 : 1;
+      S.streaks.push({
+        x: VIEW.w / 2 + side * (120 + Math.random() * 520),
+        y: 60 + Math.random() * 560,
+        vx: side * (520 + Math.random() * 420), vy: 160 + Math.random() * 120,
+        t: 0, life: 0.34,
+      });
+    }
+    S.shake = Math.max(S.shake, 0.12);
   }
 
   // Weather and speed made visible: streaks rush past when she is fast,
@@ -399,12 +596,22 @@ function step(dt) {
       col: ['#7fae4c', '#c9a13c', '#a86a34', '#5d9448'][Math.floor(Math.random() * 4)],
     });
   }
-  // On the gusty third leg, dusk drizzle slants through the light.
-  if (S.leg === 2 && Math.random() < 0.9) {
+  // On the storm leg, rain slants hard through the light; snowflakes
+  // drift over the pass instead.
+  if (leg.storm && Math.random() < 0.98) {
     S.streaks.push({
       x: Math.random() * (VIEW.w + 200) - 100, y: -10,
       vx: -190 - S.windKt * 6, vy: 640 + Math.random() * 160,
       t: 0, life: 1.1, rain: true,
+    });
+  }
+  if (leg.biome === 'snow' && Math.random() < 0.8) {
+    S.leaves.push({
+      x: Math.random() * VIEW.w, y: -12,
+      vx: -60 - S.windKt * 4 + (Math.random() - 0.5) * 40, vy: 90 + Math.random() * 80,
+      rot: Math.random() * 6, spin: (Math.random() - 0.5) * 3,
+      ph: Math.random() * 6, t: 0, life: 4.5,
+      col: '#f4f8fc',
     });
   }
 
@@ -412,6 +619,25 @@ function step(dt) {
     engineOsc.frequency.value = 52 + S.throttle * 74 + Math.sin(S.time * 31) * 2.5;
     if (engineOsc._sub) engineOsc._sub.frequency.value = 26 + S.throttle * 37;
     engineGain.gain.value = (0.028 + S.throttle * 0.03) * (S.view === 'cockpit' ? 0.72 : 1);
+  }
+  // Dynamic music: a driving bass always, arpeggio joins at combo 3,
+  // hats and lead at 5, everything hotter while boosting.
+  if (AC && !S.muted) {
+    const bpm = S.boosting ? 152 : 132;
+    const stepDur = 60 / bpm / 2;
+    if (S.time >= S.nextNote) {
+      S.nextNote = S.time + stepDur;
+      const s = S.musicStep++;
+      const bassLine = [110, 110, 130.8, 110, 98, 98, 146.8, 164.8];
+      if (s % 2 === 0) tone(bassLine[(s / 2) % 8], stepDur * 1.7, 'triangle', 0.11);
+      if (S.combo >= 3) {
+        const arp = [440, 523.3, 659.3, 880, 659.3, 523.3];
+        tone(arp[s % arp.length], stepDur * 0.9, 'sine', 0.05);
+      }
+      if (S.combo >= 5 && s % 2 === 1) tone(6000, 0.03, 'square', 0.012);
+      if (S.combo >= 7 && s % 8 === 6) tone(1046.5, stepDur * 2.4, 'sine', 0.07);
+      if (S.boosting && s % 4 === 0) tone(220, stepDur, 'sawtooth', 0.035);
+    }
   }
   if (windGain && !S.muted) {
     const rush = clamp((S.speed - 34) / 58, 0, 1);
@@ -439,13 +665,20 @@ function burst(x, y, color = '#ffe9a8') {
 
 function land() {
   const gentle = S.valt > -8;
-  const pts = gentle ? 500 : 300;
+  let pts = gentle ? 500 : 300;
+  let timeNote = '';
+  if (S.parLeft > 0) {
+    const bonus = Math.round(S.parLeft) * 10;
+    pts += bonus;
+    S.stats.onTime++;
+    timeNote = ` · on time +${bonus}`;
+  }
   S.score += pts;
   S.stats.landings++;
   if (gentle) S.stats.gentle++;
   S.mode = 'landed';
   S.alt = 14;
-  banner(gentle ? 'GREASED IT ON!' : 'DOWN SAFE', `Landing bonus +${pts} — press SPACE to continue`);
+  banner(gentle ? 'GREASED IT ON!' : 'DOWN SAFE', `Landing bonus +${pts}${timeNote} — press SPACE to continue`);
   tone(523, 0.3, 'sine', 0.16);
   setTimeout(() => tone(659, 0.3, 'sine', 0.14), 110);
   setTimeout(() => tone(784, 0.5, 'sine', 0.16), 220);
@@ -596,10 +829,10 @@ function drawMenu(ctx, pal) {
   ctx.fillText('mind the fuel, the hull and the crosswind — and land before dark.', VIEW.w / 2, 312);
 
   const lines = [
-    ['← →  or  A / D', 'bank and turn'],
-    ['↑ ↓  or  W / S', 'climb and dive'],
-    ['Mouse', 'lean toward the pointer'],
-    ['E / Q  or  Shift / Ctrl', 'throttle up / down'],
+    ['← →  or  A / D', 'bank and turn (double-tap = barrel roll!)'],
+    ['↑ ↓  or  W / S', 'climb and dive (double-tap ↑ = loop!)'],
+    ['SHIFT', '🔥 BOOST — rings refill the nitro'],
+    ['Mouse · E / Q', 'lean to pointer · throttle'],
     ['C  cockpit view', 'P  pause ·  M  mute'],
   ];
   ctx.font = '700 19px "Trebuchet MS", Verdana, sans-serif';
@@ -612,54 +845,89 @@ function drawMenu(ctx, pal) {
   });
 
   // The evening's route, pinned like a chart on the hangar wall.
-  const routeY = 548;
+  const routeY = 540;
+  const stopX = [252, 446, 640, 834, 1028];
   ctx.strokeStyle = 'rgba(255,217,138,0.75)';
   ctx.lineWidth = 2.4;
   ctx.setLineDash([7, 7]);
   ctx.beginPath();
-  ctx.moveTo(330, routeY);
-  ctx.quadraticCurveTo(520, routeY - 34, VIEW.w / 2, routeY);
-  ctx.quadraticCurveTo(760, routeY + 30, 950, routeY - 6);
+  ctx.moveTo(stopX[0], routeY);
+  for (let i = 1; i < stopX.length; i++) {
+    ctx.quadraticCurveTo((stopX[i - 1] + stopX[i]) / 2, routeY + (i % 2 ? -30 : 26), stopX[i], routeY);
+  }
   ctx.stroke();
   ctx.setLineDash([]);
-  const stops = [
-    [330, routeY, 'HARBOUR GATE', '6 rings'],
-    [VIEW.w / 2, routeY, 'LIGHTHOUSE TURN', '7 rings'],
-    [950, routeY - 6, 'DUSK DELIVERY', '8 rings · rain'],
-  ];
-  for (const [sx, sy, name, sub] of stops) {
+  const stopSubs = ['6 rings', '7 rings', '8 · storm', '8 · snow', '9 · city'];
+  LEGS.forEach((leg, i) => {
+    const sx = stopX[i];
     ctx.fillStyle = '#ffb84d';
-    ctx.beginPath(); ctx.arc(sx, sy, 7, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(sx, routeY, 7, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#10182b';
-    ctx.beginPath(); ctx.arc(sx, sy, 3, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(sx, routeY, 3, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#f6ecd8';
-    ctx.font = '800 14px "Trebuchet MS", Verdana, sans-serif';
+    ctx.font = '800 13px "Trebuchet MS", Verdana, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(name, sx, sy + 26);
+    ctx.fillText(leg.name.split('·')[1].trim(), sx, routeY + 25);
     ctx.fillStyle = 'rgba(246,236,216,0.75)';
-    ctx.font = '600 12.5px "Trebuchet MS", Verdana, sans-serif';
-    ctx.fillText(sub, sx, sy + 45);
-  }
-  if (S.best > 0) {
-    ctx.fillStyle = '#8ff0d8';
-    ctx.font = '800 17px "Trebuchet MS", Verdana, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(`BEST SORTIE  ${S.best}`, VIEW.w / 2, 332);
+    ctx.font = '600 12px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillText(stopSubs[i], sx, routeY + 43);
+  });
+
+  // Paint shop: swatches under the route, arrows or a click to repaint.
+  const swY = 610;
+  ctx.fillStyle = 'rgba(246,236,216,0.9)';
+  ctx.font = '800 14px "Trebuchet MS", Verdana, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(`PAINT — ${LIVERIES[S.livery].name.toUpperCase()}  (← →)`, VIEW.w / 2, swY - 24);
+  LIVERIES.forEach((liv, i) => {
+    const cx = VIEW.w / 2 - LIVERIES.length * 34 + i * 68 + 34;
+    ctx.fillStyle = liv.main;
+    ctx.beginPath(); ctx.roundRect(cx - 26, swY - 14, 52, 30, 9); ctx.fill();
+    ctx.fillStyle = liv.accent;
+    ctx.beginPath(); ctx.roundRect(cx - 26, swY + 6, 52, 10, 5); ctx.fill();
+    if (i === S.livery) {
+      ctx.strokeStyle = '#ffd98a';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.roundRect(cx - 30, swY - 18, 60, 38, 11); ctx.stroke();
+    }
+  });
+
+  // Hangar-wall best sorties, top right.
+  if (S.scores.length) {
+    const bx = VIEW.w - 252, by = 96;
+    ctx.fillStyle = 'rgba(16,24,40,0.72)';
+    ctx.beginPath(); ctx.roundRect(bx, by, 224, 44 + S.scores.length * 27, 12); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,184,77,0.55)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.roundRect(bx, by, 224, 44 + S.scores.length * 27, 12); ctx.stroke();
+    ctx.fillStyle = '#ffd98a';
+    ctx.font = '900 15px "Trebuchet MS", Verdana, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('★ BEST SORTIES', bx + 16, by + 27);
+    S.scores.forEach((row, i) => {
+      const y = by + 56 + i * 27;
+      ctx.fillStyle = i === 0 ? '#8ff0d8' : 'rgba(246,236,216,0.92)';
+      ctx.font = '700 15px "Trebuchet MS", Verdana, sans-serif';
+      ctx.fillText(`${i + 1}. ${row.score}`, bx + 16, y);
+      ctx.textAlign = 'right';
+      ctx.fillText(`${row.grade} · ${row.rings} rings`, bx + 208, y);
+      ctx.textAlign = 'left';
+    });
   }
   ctx.textAlign = 'center';
   const pulse = 0.72 + Math.sin(S.time * 4) * 0.28;
   ctx.fillStyle = `rgba(255,184,77,${pulse})`;
   ctx.font = '900 30px "Trebuchet MS", Verdana, sans-serif';
-  ctx.fillText('PRESS SPACE OR CLICK TO FLY', VIEW.w / 2, 652);
+  ctx.fillText('PRESS SPACE OR CLICK TO FLY', VIEW.w / 2, 682);
   void pal;
 }
 
 function gradeFor(score) {
-  if (score >= 6500) return ['S', 'Postmaster of the Isles'];
-  if (score >= 5000) return ['A', 'First-class mail pilot'];
-  if (score >= 3600) return ['B', 'Steady hand, dry letters'];
-  if (score >= 2200) return ['C', 'Mostly delivered'];
-  if (score >= 1000) return ['D', 'The gulls send regards'];
+  if (score >= 11000) return ['S', 'Postmaster of the Isles'];
+  if (score >= 8500) return ['A', 'First-class mail pilot'];
+  if (score >= 6000) return ['B', 'Steady hand, dry letters'];
+  if (score >= 3800) return ['C', 'Mostly delivered'];
+  if (score >= 1800) return ['D', 'The gulls send regards'];
   return ['E', 'A scenic route was taken'];
 }
 
@@ -709,21 +977,56 @@ function render() {
   const pal = paletteAt(dusk);
   const cam = camera();
   ctx.save();
+  if (S.fov > 0.01) {
+    // Boost FOV kick: the world stretches past the canopy.
+    const z = 1 + S.fov * 0.07;
+    ctx.translate(VIEW.w / 2, VIEW.h / 2);
+    ctx.scale(z, z);
+    ctx.translate(-VIEW.w / 2, -VIEW.h / 2);
+  }
   if (S.shake > 0) {
     ctx.translate((Math.random() - 0.5) * S.shake * 15, (Math.random() - 0.5) * S.shake * 11);
   }
+  const biome = S.mode === 'menu' ? 'isles' : LEGS[S.leg].biome;
   drawSky(ctx, pal, dusk, cam.x / 60);
-  drawMountains(ctx, pal, cam.x / 60, dusk);
-  drawGround(ctx, pal, cam, S.dist);
+  drawMountains(ctx, pal, cam.x / 60, dusk, biome);
+  drawGround(ctx, pal, cam, S.dist, biome);
   const runwayZ = (S.legLength || 9000) - 1500 - S.dist;
   if (S.mode !== 'menu' && runwayZ > -1000) drawRunway(ctx, pal, cam, Math.max(40, runwayZ));
-  drawScenery(ctx, pal, cam, S.dist, dusk);
+  drawScenery(ctx, pal, cam, S.dist, dusk, biome);
+  // Storm light: the whole sky whites out for a blink, bolt drawn jagged.
+  if (S.lightning > 0) {
+    ctx.fillStyle = `rgba(235,242,255,${(S.lightning * 0.42).toFixed(3)})`;
+    ctx.fillRect(-30, -30, VIEW.w + 60, VIEW.h + 60);
+    if (S.bolt && S.lightning > 0.35) {
+      ctx.strokeStyle = `rgba(255,252,230,${S.lightning.toFixed(3)})`;
+      ctx.lineWidth = 3.4;
+      ctx.shadowColor = 'rgba(180,205,255,0.95)';
+      ctx.shadowBlur = 22;
+      ctx.beginPath();
+      S.bolt.forEach((pt, i) => i ? ctx.lineTo(pt.x, pt.y) : ctx.moveTo(pt.x, pt.y));
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+    }
+  }
 
   // Far things first.
   const sortedRings = [...S.rings].sort((a, b) => b.z - a.z);
   for (const ring of sortedRings) drawRing(ctx, ring, cam, ring === S.rings[S.ringIdx], S.time);
   for (const b of [...S.balloons].sort((a, b) => b.z - a.z)) drawBalloon(ctx, b, cam);
   drawBirds(ctx, cam);
+  // Fellow posties, far to near, each in her own paint.
+  for (const t of [...S.traffic].sort((a, b) => b.z - a.z)) {
+    const z = t.z - S.dist;
+    if (z < 26 || z > 3600) continue;
+    const p = project(t.x, t.alt, z, cam);
+    const sc = clamp(p.s * 0.34, 0.03, 1.15);
+    if (p.x < -320 || p.x > VIEW.w + 320) continue;
+    ctx.save();
+    ctx.globalAlpha = clamp(1 - z / 4200, 0.25, 1);
+    drawPlane(ctx, p.x, p.y, t.bank, 0, S.prop * 1.13 + t.ph, sc, 0, S.time + t.ph, LIVERIES[t.livery]);
+    ctx.restore();
+  }
 
   drawTrail(ctx, S.trail);
   // Speed streaks and dusk rain slanting past the canopy.
@@ -753,14 +1056,23 @@ function render() {
   }
   ctx.globalAlpha = 1;
 
-  const px = planeScreenX(), py = planeScreenY();
+  const px = planeScreenX();
+  let py = planeScreenY();
+  if (S.loopT > 0) py -= Math.sin(S.loopT * Math.PI) * 150;
   if (S.mode !== 'crashed' && S.view !== 'cockpit') {
-    drawPlane(ctx, px, py, S.bank, S.pitch, S.prop, 1, 1 - S.hull, S.time);
+    const roll = S.rollT > 0 ? S.rollDir * S.rollT * Math.PI * 2 : 0;
+    const loopFlip = S.loopT > 0 ? Math.cos(S.loopT * Math.PI * 2) : 1;
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.scale(1, loopFlip >= 0 ? Math.max(0.25, loopFlip) : Math.min(-0.25, loopFlip));
+    ctx.translate(-px, -py);
+    drawPlane(ctx, px, py, S.bank + roll, S.pitch, S.prop, 1, 1 - S.hull, S.time, LIVERIES[S.livery]);
+    ctx.restore();
   } else if (S.mode === 'crashed') {
     ctx.save();
     ctx.translate(px, py + 60);
     ctx.rotate(0.5);
-    drawPlane(ctx, 0, 0, 0, 0, 0, 0.92, 1);
+    drawPlane(ctx, 0, 0, 0, 0, 0, 0.92, 1, S.time, LIVERIES[S.livery]);
     ctx.restore();
   }
   for (const p of S.sparks) {
@@ -783,6 +1095,15 @@ function render() {
 
   if (S.flash > 0) {
     ctx.fillStyle = `rgba(255,90,50,${S.flash * 0.22})`;
+    ctx.fillRect(0, 0, VIEW.w, VIEW.h);
+  }
+  // G-force: hard climbs grey the edges, steep dives flush them red.
+  if (Math.abs(S.gForce) > 0.55 && S.mode === 'fly') {
+    const gA = (Math.abs(S.gForce) - 0.55) * 0.55;
+    const gg = ctx.createRadialGradient(VIEW.w / 2, VIEW.h / 2, 300, VIEW.w / 2, VIEW.h / 2, 820);
+    gg.addColorStop(0, 'rgba(0,0,0,0)');
+    gg.addColorStop(1, S.gForce > 0 ? `rgba(10,10,18,${gA.toFixed(3)})` : `rgba(120,20,10,${(gA * 0.8).toFixed(3)})`);
+    ctx.fillStyle = gg;
     ctx.fillRect(0, 0, VIEW.w, VIEW.h);
   }
   // Vignette to seat the instruments.
@@ -810,6 +1131,38 @@ function render() {
       ringsDone: S.rings.filter(r => r.done).length,
       ringsTotal: leg.rings, score: S.score,
     });
+  }
+  // Delivery clock chip under the compass: green while the bonus lives.
+  if (S.mode === 'fly' || S.mode === 'landed') {
+    const left = Math.max(0, Math.ceil(S.parLeft));
+    const mm = Math.floor(left / 60), ss = String(left % 60).padStart(2, '0');
+    const urgent = S.parLeft > 0 && S.parLeft < 30;
+    ctx.fillStyle = 'rgba(16,24,40,0.78)';
+    ctx.beginPath(); ctx.roundRect(VIEW.w / 2 - 118, 122, 236, 34, 10); ctx.fill();
+    ctx.strokeStyle = S.parLeft > 0 ? (urgent ? 'rgba(255,150,90,0.9)' : 'rgba(95,212,196,0.8)') : 'rgba(150,150,160,0.6)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.roundRect(VIEW.w / 2 - 118, 122, 236, 34, 10); ctx.stroke();
+    ctx.fillStyle = S.parLeft > 0 ? (urgent ? '#ffb84d' : '#8ff0d8') : 'rgba(200,200,210,0.8)';
+    ctx.font = '800 17px "Trebuchet MS", Verdana, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(S.parLeft > 0 ? `✉ DELIVER IN ${mm}:${ss} · +${left * 10}` : '✉ LATE — NO TIME BONUS', VIEW.w / 2, 140);
+    ctx.textBaseline = 'alphabetic';
+  }
+  // Nitro meter, bottom centre above the panel.
+  if (S.mode === 'fly') {
+    const bw = 300, bx = VIEW.w / 2 - bw / 2, by = VIEW.h - 96;
+    ctx.fillStyle = 'rgba(16,24,40,0.72)';
+    ctx.beginPath(); ctx.roundRect(bx - 8, by - 22, bw + 16, 40, 10); ctx.fill();
+    ctx.fillStyle = S.boosting ? '#ffd98a' : 'rgba(246,236,216,0.85)';
+    ctx.font = '900 13px "Trebuchet MS", Verdana, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(S.boosting ? '🔥 BOOST!' : 'BOOST — HOLD SHIFT', VIEW.w / 2, by - 8);
+    ctx.fillStyle = 'rgba(255,255,255,0.16)';
+    ctx.beginPath(); ctx.roundRect(bx, by, bw, 10, 5); ctx.fill();
+    const bg = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+    bg.addColorStop(0, '#ff7a3c'); bg.addColorStop(0.6, '#ffb84d'); bg.addColorStop(1, '#6fd8ff');
+    ctx.fillStyle = bg;
+    if (S.boost > 0.01) { ctx.beginPath(); ctx.roundRect(bx, by, bw * S.boost, 10, 5); ctx.fill(); }
   }
   drawMissionCard(ctx, {
     title: leg.title,
@@ -844,9 +1197,10 @@ function render() {
   }
   if (S.mode === 'done') {
     drawEndCard(ctx, 'MAIL DELIVERED!', [
-      'Three legs, one sunset, every island served.',
+      'Five legs, one sunset, every island served.',
       `Final score ${S.finalScore} · best combo ×${S.bestCombo}`,
-      `Rings ${S.stats.ringsHit}/21 threaded · ${S.stats.centred} centred · ${S.stats.gentle} greased landings`,
+      `Rings ${S.stats.ringsHit}/${TOTAL_RINGS} threaded · ${S.stats.centred} centred · ${S.stats.gentle} greased landings`,
+      `${S.stats.onTime} on-time deliveries · ${S.stats.nearMiss} near misses waved at`,
       `Fuel ${Math.round(S.fuel * 100)}% · hull ${Math.round(S.hull * 100)}% · best sortie ${S.best}`,
     ], gradeFor(S.finalScore));
   }
@@ -884,6 +1238,37 @@ function applyStateParam() {
     for (let i = 0; i < 3; i++) S.rings[i].done = true;
     S.rings[3].z = S.dist + 520; S.rings[3].x = 10; S.rings[3].alt = 305;
     S.balloons[0].z = S.dist + 1700; S.balloons[0].x = 560; S.balloons[0].alt = 360;
+    S.bannerT = 0;
+  } else if (state === 'snow') {
+    startLeg(3);
+    S.dist = S.legLength * 0.42; S.x = -40; S.alt = 330; S.speed = 62;
+    S.throttle = 0.72; S.score = 6420; S.combo = 7; S.fuel = 0.55; S.hull = 0.86;
+    S.ringIdx = 4;
+    for (let i = 0; i < 4; i++) S.rings[i].done = true;
+    S.rings[4].z = S.dist + 460; S.rings[4].x = 20; S.rings[4].alt = 345;
+    S.traffic[0].z = S.dist + 900; S.traffic[0].x = -420; S.traffic[0].alt = 380;
+    S.parLeft = 96;
+    S.bannerT = 0;
+  } else if (state === 'city') {
+    startLeg(4);
+    S.dist = S.legLength * 0.5; S.x = 30; S.alt = 300; S.speed = 66;
+    S.throttle = 0.78; S.score = 8940; S.combo = 8; S.fuel = 0.4; S.hull = 0.8;
+    S.ringIdx = 5;
+    for (let i = 0; i < 5; i++) S.rings[i].done = true;
+    S.rings[5].z = S.dist + 450; S.rings[5].x = -10; S.rings[5].alt = 315;
+    S.traffic[0].z = S.dist + 800; S.traffic[0].x = 460; S.traffic[0].alt = 350;
+    S.parLeft = 74;
+    S.bannerT = 0;
+  } else if (state === 'storm') {
+    startLeg(2);
+    S.dist = S.legLength * 0.45; S.x = -20; S.alt = 320; S.speed = 68;
+    S.throttle = 0.8; S.score = 4710; S.combo = 6; S.fuel = 0.6; S.hull = 0.82;
+    S.ringIdx = 4;
+    for (let i = 0; i < 4; i++) S.rings[i].done = true;
+    S.rings[4].z = S.dist + 470; S.rings[4].x = 0; S.rings[4].alt = 330;
+    S.lightning = 0.9;
+    S.bolt = [{ x: 930, y: 20 }, { x: 890, y: 90 }, { x: 945, y: 160 }, { x: 905, y: 240 }, { x: 950, y: 330 }];
+    S.parLeft = 88;
     S.bannerT = 0;
   } else if (state === 'approach') {
     startLeg(1);

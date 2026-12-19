@@ -6,7 +6,16 @@ function clampAileron(bank) {
   return Math.max(-1, Math.min(1, bank * 1.6));
 }
 
-export function drawPlane(ctx, x, y, bank, pitch, propAngle, scale = 1, damaged = 0, time = 0) {
+export const LIVERIES = [
+  { name: 'Ember Red', main: '#c8402e', dark: '#9c2f21', accent: '#1f6f78' },
+  { name: 'Harbour Teal', main: '#177e89', dark: '#0f5a63', accent: '#e8b23c' },
+  { name: 'Postal Blue', main: '#2c5f9e', dark: '#1e4472', accent: '#c8402e' },
+  { name: 'Meadow Green', main: '#3d8b4f', dark: '#2a6538', accent: '#e8b23c' },
+  { name: 'Dusk Violet', main: '#7a4a9e', dark: '#58336f', accent: '#ffb84d' },
+  { name: 'Sunbeam Gold', main: '#e0a51f', dark: '#b37f10', accent: '#1f6f78' },
+];
+
+export function drawPlane(ctx, x, y, bank, pitch, propAngle, scale = 1, damaged = 0, time = 0, livery = LIVERIES[0]) {
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(bank);
@@ -20,9 +29,9 @@ export function drawPlane(ctx, x, y, bank, pitch, propAngle, scale = 1, damaged 
 
   const cream = '#f6ecd8';
   const creamShade = '#e2d2b2';
-  const red = '#c8402e';
-  const redDark = '#9c2f21';
-  const teal = '#1f6f78';
+  const red = livery.main;
+  const redDark = livery.dark;
+  const teal = livery.accent;
 
   // Tailplane and fin, behind the fuselage from this angle.
   ctx.fillStyle = redDark;
