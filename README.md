@@ -5,9 +5,10 @@
 [![reward](https://make.fun/badge/best-flight-game-20261220-1200/husseinbhaa2027-blip/sky-rings-flight-game/reward.svg)](https://make.fun/bounty/best-flight-game-20261220-1200?utm_source=github&utm_medium=readme&utm_campaign=best-flight-game-20261220-1200)
 
 Ember Isles Post Run: a pseudo-3D flight game with chase and cockpit views.
-Fly the evening mail across five legs — harbour rings, the lighthouse turn,
-a thunderstorm with lightning, a snowy mountain pass and a final drop over
-a coastal city at dusk — threading golden rings against a delivery clock
+Fly the evening mail across six legs — harbour rings, the lighthouse turn,
+a thunderstorm with lightning, a snowy mountain pass, a coastal city at
+dusk, and a finale ascending into space: aliens have stolen the mail, and
+Captain Zarg's mothership waits beyond the Golden Gate — threading golden rings against a delivery clock
 while minding fuel, hull, crosswind and fellow mail planes sharing the sky
 (close passes pay a near-miss bonus). Hold SHIFT to burn the nitro boost
 (FOV kick, wind lines; rings refill it), double-tap A/D for a barrel roll,
@@ -17,15 +18,22 @@ the combo climbs. Choose her paint in the menu (six liveries), chase the
 local best-sorties table, and land inside par for the time bonus. Lit
 instruments throughout: compass tape, airspeed and altitude tapes, round
 gauges and an artificial horizon — or press C to sit in the cockpit, with a
-riveted panel, moving yoke, throttle quadrant and warning lamps. Arrow
-keys/WASD or mouse to steer, E/Q throttle, C cockpit, P pause, M mute.
+riveted panel, moving yoke, throttle quadrant and warning lamps. Collect stars, grab magnet/shield/slow-mo/fuel orbs, dodge hot-air
+balloons and plasma orbs, and fight back: SPACE fires tracers at saucers
+and rival rogues (Baron von Blimp, Madame Vortex, Captain Zarg — all
+original). Minimap, combo announcer, photo mode (F), landing scored out
+of 10, crowd cheering and fireworks at the home field, a whale and
+dolphins in the sea, seagulls over the harbour, planets overhead. Arrow
+keys/WASD or mouse to steer, E/Q throttle, SPACE fire, C cockpit, F photo,
+P pause, M mute.
 Synthesized WebAudio engine, wind, thunder and music, zero external
 assets, no network.
 
 Source layout: `game/index.html` plus `game/src/world.js` (terrain),
 `game/src/plane.js` (the aircraft), `game/src/hud.js` (instruments),
-`game/src/cockpit.js` (inside view) and `game/src/main.js` (simulation
-and missions). `main.ts` hands the entry in.
+`game/src/cockpit.js` (inside view), `game/src/extras.js` (stars, orbs,
+gate, fireworks, minimap, crowd, sea life) and `game/src/main.js`
+(simulation, missions and combat). `main.ts` hands the entry in.
 
 ## Run it
 

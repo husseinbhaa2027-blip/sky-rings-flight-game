@@ -6,6 +6,11 @@ import { VIEW, clamp, lerp, paletteAt, drawSky, drawMountains, drawGround, drawS
 import { drawPlane, drawTrail, LIVERIES } from './plane.js';
 import { drawCompass, drawTape, drawMissionCard, drawClock, drawBottomPanel, drawBanner } from './hud.js';
 import { drawCockpit } from './cockpit.js';
+import {
+  drawStar, drawPowerOrb, powerStyle, drawGull, drawWhale, drawDolphin,
+  drawGoldenGate, makeFirework, stepFirework, drawFirework, drawCrowd,
+  drawMinimap, drawAnnouncer,
+} from './extras.js';
 
 const canvas = document.getElementById('sky');
 const ctx = canvas.getContext('2d');
@@ -16,7 +21,8 @@ const LEGS = [
   { name: 'LEG 2 · LIGHTHOUSE TURN', title: 'Round the lighthouse', rings: 7, wind: 11, dusk0: 0.24, dusk1: 0.44, biome: 'isles', par: 165 },
   { name: 'LEG 3 · STORM POST', title: 'Through the thunderheads', rings: 8, wind: 19, dusk0: 0.44, dusk1: 0.64, biome: 'isles', par: 180, storm: true },
   { name: 'LEG 4 · SNOWLINE PASS', title: 'Over the white mountains', rings: 8, wind: 14, dusk0: 0.6, dusk1: 0.82, biome: 'snow', par: 180 },
-  { name: 'LEG 5 · CITY LIGHTS', title: 'Last drop over the city', rings: 9, wind: 12, dusk0: 0.82, dusk1: 1.0, biome: 'city', par: 195 },
+  { name: 'LEG 5 · CITY LIGHTS', title: 'Last drop over the city', rings: 9, wind: 12, dusk0: 0.82, dusk1: 0.96, biome: 'city', par: 195 },
+  { name: 'LEG 6 · THE GOLDEN GATE', title: 'Aliens stole the mail — take it back!', rings: 7, wind: 16, dusk0: 0.96, dusk1: 1.0, biome: 'city', par: 210, finale: true, space: true },
 ];
 const TOTAL_RINGS = LEGS.reduce((a, l) => a + l.rings, 0);
 
@@ -45,7 +51,7 @@ const S = {
   view: 'chase',          // chase | cockpit (C toggles)
   steer: 0, climbIn: 0,
   streaks: [], leaves: [],
-  stats: { ringsHit: 0, ringsSeen: 0, centred: 0, landings: 0, gentle: 0, nearMiss: 0, onTime: 0 },
+  stats: { ringsHit: 0, ringsSeen: 0, centred: 0, landings: 0, gentle: 0, nearMiss: 0, onTime: 0, stars: 0, ufos: 0, dodged: 0 },
   best: 0,
   traffic: [],            // other mail planes sharing the sky
   boost: 1, boosting: false, fov: 0,
@@ -55,6 +61,12 @@ const S = {
   lightning: 0, bolt: null, nextBolt: 4,
   livery: 0,
   scores: [],             // local best-sorties table
+  stars: [], powers: [], gulls: [], fireworks: [],
+  magnet: 0, shield: 0, slowmo: 0,
+  announcer: null, photo: false, sputter: 0,
+  cheer: 0, landingScore: null,
+  ufos: [], shots: [], plasma: [], boss: null, rival: null,
+  fireCd: 0, spaceF: 0,
 };
 try { S.best = Number(localStorage.getItem('ember-isles-best') || 0) || 0; } catch { S.best = 0; }
 try { S.livery = clamp(Number(localStorage.getItem('ember-isles-livery') || 0) || 0, 0, LIVERIES.length - 1); } catch { S.livery = 0; }
@@ -119,6 +131,68 @@ function startLeg(i) {
       counted: false,
     });
   }
+  // Golden Gate finale: last ring becomes the colossal gate.
+  if (leg.finale && S.rings.length) {
+    const g = S.rings[S.rings.length - 1];
+    g.gate = true; g.r = 96; g.x = 0; g.alt = 320;
+  }
+  // Collectible stars strung between rings, arcs begging to be flown.
+  S.stars = [];
+  for (let k = 0; k < leg.rings * 3; k++) {
+    const base = S.rings[Math.min(leg.rings - 1, Math.floor(k / 3))];
+    S.stars.push({
+      z: base.z - 620 + (k % 3) * 300 + hash(k * 19 + i) * 120,
+      x: base.x + (hash(k * 23 + i * 3) - 0.5) * 340,
+      alt: base.alt + (hash(k * 29) - 0.5) * 190,
+      got: false, ph: hash(k * 7) * 6,
+    });
+  }
+  // Power-up orbs: magnet, shield, slow-mo, fuel — one of each flavour.
+  const kinds = ['magnet', 'shield', 'slowmo', 'fuel'];
+  S.powers = kinds.map((kind, k) => ({
+    kind,
+    z: 1600 + k * (made.length / 4.4) + hash(k * 17 + i) * 500,
+    x: (hash(k * 41 + i * 9) - 0.5) * 640,
+    alt: 210 + hash(k * 13 + i) * 220,
+    got: false,
+  }));
+  S.magnet = 0; S.shield = 0; S.slowmo = 0;
+  S.gulls = [];
+  for (let k = 0; k < 6; k++) {
+    S.gulls.push({ z: 700 + k * 1700, x: (hash(k * 43 + i) - 0.5) * 800, alt: 300 + hash(k * 5) * 180, ph: hash(k) * 6 });
+  }
+  S.fireworks = [];
+  S.landingScore = null;
+  // Enemies! Rival pilots and mail-stealing aliens. Original rogues only:
+  // Captain Zarg of the Saucer Syndicate, Baron von Blimp, and Madame Vortex.
+  S.ufos = []; S.shots = []; S.plasma = []; S.boss = null; S.rival = null;
+  const ufoCount = leg.finale ? 7 : (i >= 2 ? 3 : i >= 1 ? 2 : 1);
+  for (let k = 0; k < ufoCount; k++) {
+    S.ufos.push({
+      z: 2200 + k * (made.length / (ufoCount + 1)) + hash(k * 31 + i) * 700,
+      x: (hash(k * 37 + i * 7) - 0.5) * 720,
+      alt: 260 + hash(k * 11 + i) * 200,
+      hp: 2, ph: hash(k * 3) * 6, fireT: 1.2 + hash(k) * 2, dead: false, spin: 0,
+    });
+  }
+  const RIVALS = [
+    { name: 'BARON VON BLIMP', taunt: '"The mail is MINE, little postie!"', hue: 275 },
+    { name: 'MADAME VORTEX', taunt: '"Catch me if your prop can spin!"', hue: 330 },
+    { name: 'CAPTAIN ZARG', taunt: '"Earth stamps belong to Zarg now!"', hue: 130 },
+  ];
+  if (i >= 1) {
+    const rv = RIVALS[Math.min(RIVALS.length - 1, i - 1)];
+    S.rival = {
+      ...rv, z: made.length * 0.52, x: 260, alt: 340, hp: 5,
+      ph: 0, fireT: 2, dead: false, announced: false, spin: 0,
+    };
+  }
+  if (leg.finale) {
+    S.boss = {
+      name: 'THE MOTHERSHIP OF ZARG', z: made.length - 2600, x: 0, alt: 400,
+      hp: 26, maxHp: 26, ph: 0, fireT: 1.4, dead: false, announced: false, spin: 0,
+    };
+  }
   S.legTime = 0;
   S.parLeft = leg.par;
   S.parExpired = false;
@@ -131,7 +205,7 @@ function startLeg(i) {
 function startGame() {
   S.score = 0; S.combo = 1; S.bestCombo = 1; S.scoreSaved = false;
   S.fuel = 1; S.hull = 1;
-  S.stats = { ringsHit: 0, ringsSeen: 0, centred: 0, landings: 0, gentle: 0, nearMiss: 0, onTime: 0 };
+  S.stats = { ringsHit: 0, ringsSeen: 0, centred: 0, landings: 0, gentle: 0, nearMiss: 0, onTime: 0, stars: 0, ufos: 0, dodged: 0 };
   startLeg(0);
 }
 
@@ -162,6 +236,18 @@ function banner(text, sub = '') {
 
 function popup(x, y, text, color = '#ffd98a') {
   S.popups.push({ x, y, text, color, t: 0 });
+}
+
+function announce(text, sub = '', color = '#ffb84d') {
+  S.announcer = { text, sub, color, t: 0 };
+}
+
+function cheerBurst(n = 3) {
+  for (let i = 0; i < n; i++) {
+    S.fireworks.push(makeFirework(140 + Math.random() * (VIEW.w - 280), VIEW.h - 60));
+  }
+  tone(880, 0.18, 'sine', 0.1, 320);
+  setTimeout(() => tone(1174, 0.22, 'sine', 0.09, 240), 120);
 }
 
 // ---- sound: tiny synthesized engine, chimes and thuds (WebAudio) ----
@@ -279,6 +365,11 @@ addEventListener('keydown', e => {
     tone(440 + S.livery * 60, 0.12, 'triangle', 0.1);
   }
   if (e.code === 'KeyP' && S.mode === 'fly') S.paused = !S.paused;
+  if (e.code === 'KeyF' && S.mode === 'fly') {
+    S.photo = !S.photo;
+    if (S.photo) banner('📸 PHOTO MODE', 'HUD hidden — F to bring it back');
+  }
+  if (e.code === 'Space' && S.mode === 'fly') fireShot();
   if (e.code === 'KeyM') { S.muted = !S.muted; if (engineGain) engineGain.gain.value = 0; if (windGain) windGain.gain.value = 0; }
   if ((e.code === 'KeyC' || e.code === 'KeyV') && S.mode === 'fly') {
     S.view = S.view === 'chase' ? 'cockpit' : 'chase';
@@ -320,9 +411,318 @@ function nextAfterLanding() {
   else { S.mode = 'done'; S.finalScore = S.score; saveBest(); }
 }
 
+function fireShot() {
+  if (S.fireCd > 0 || S.paused) return;
+  S.fireCd = 0.22;
+  S.shots.push({ x: S.x, alt: S.alt + 6, z: S.dist + 40, t: 0 });
+  tone(1320, 0.14, 'square', 0.05, -700);
+}
+
+// ---- enemies: saucers, rival rogues and the mothership (all original) ----
+function drawUfo(ctx, u, cam, big = false) {
+  const z = u.z - S.dist;
+  if (z < 26 || z > 4600 || u.dead) return;
+  const p = project(u.x, u.alt + Math.sin(S.time * 2.2 + u.ph) * 12, z, cam);
+  const s = clamp(p.s * (big ? 1.5 : 0.52), 0.04, big ? 2.6 : 1.5);
+  if (p.x < -420 || p.x > VIEW.w + 420) return;
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  ctx.rotate(Math.sin(S.time * 1.7 + u.ph) * 0.08 + (u.spin || 0));
+  ctx.scale(s, s);
+  ctx.globalAlpha = clamp(1 - z / 5200, 0.3, 1);
+  // tractor beam stealing mail sacks
+  const beam = ctx.createLinearGradient(0, 16, 0, 150);
+  beam.addColorStop(0, 'rgba(120,255,190,0.34)');
+  beam.addColorStop(1, 'rgba(120,255,190,0)');
+  ctx.fillStyle = beam;
+  ctx.beginPath();
+  ctx.moveTo(-26, 14); ctx.lineTo(26, 14); ctx.lineTo(58, 150); ctx.lineTo(-58, 150);
+  ctx.closePath(); ctx.fill();
+  // saucer hull
+  const g = ctx.createLinearGradient(0, -34, 0, 22);
+  g.addColorStop(0, '#c7d6e8'); g.addColorStop(0.55, '#7d94b4'); g.addColorStop(1, '#43597a');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.ellipse(0, 6, 86, 24, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#5b7596';
+  ctx.beginPath(); ctx.ellipse(0, 14, 62, 15, 0, 0, Math.PI * 2); ctx.fill();
+  // glass dome with a little green pilot waving a stolen letter
+  const dome = ctx.createRadialGradient(-12, -34, 6, 0, -18, 46);
+  dome.addColorStop(0, 'rgba(220,255,240,0.95)');
+  dome.addColorStop(0.6, 'rgba(120,230,190,0.75)');
+  dome.addColorStop(1, 'rgba(40,120,90,0.85)');
+  ctx.fillStyle = dome;
+  ctx.beginPath(); ctx.ellipse(0, -12, 40, 30, 0, Math.PI, 0); ctx.fill();
+  ctx.fillStyle = '#57c96b';
+  ctx.beginPath(); ctx.arc(0, -24, 13, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#10281a';
+  ctx.beginPath(); ctx.ellipse(-5, -26, 3.4, 5, -0.4, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(5, -26, 3.4, 5, 0.4, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#57c96b'; ctx.lineWidth = 5; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(10, -16); ctx.lineTo(24, -30 + Math.sin(S.time * 6 + u.ph) * 4); ctx.stroke();
+  ctx.fillStyle = '#f6ecd8';
+  ctx.fillRect(20, -40 + Math.sin(S.time * 6 + u.ph) * 4, 15, 10);
+  ctx.strokeStyle = '#d84a3a'; ctx.lineWidth = 1.6;
+  ctx.strokeRect(20, -40 + Math.sin(S.time * 6 + u.ph) * 4, 15, 10);
+  // rim lights chasing
+  for (let i = 0; i < 9; i++) {
+    const a = (i / 9) * Math.PI * 2 + S.time * 3.4;
+    const lx = Math.cos(a) * 76, ly = 8 + Math.sin(a) * 15;
+    ctx.fillStyle = (i + Math.floor(S.time * 8)) % 2 ? '#ffe66d' : '#ff5c7a';
+    ctx.beginPath(); ctx.arc(lx, ly, 4.6, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawMothership(ctx, b, cam) {
+  const z = b.z - S.dist;
+  if (z < 30 || z > 5600 || b.dead) return;
+  const p = project(b.x + Math.sin(S.time * 0.5) * 60, b.alt, z, cam);
+  const s = clamp(p.s * 2.6, 0.06, 3.4);
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  ctx.scale(s, s);
+  ctx.globalAlpha = clamp(1 - z / 6400, 0.35, 1);
+  // vast beam hoovering the city's mail
+  const beam = ctx.createLinearGradient(0, 30, 0, 260);
+  beam.addColorStop(0, 'rgba(140,255,200,0.4)');
+  beam.addColorStop(1, 'rgba(140,255,200,0)');
+  ctx.fillStyle = beam;
+  ctx.beginPath();
+  ctx.moveTo(-52, 26); ctx.lineTo(52, 26); ctx.lineTo(130, 260); ctx.lineTo(-130, 260);
+  ctx.closePath(); ctx.fill();
+  // letters spiralling up the beam
+  ctx.fillStyle = '#f6ecd8';
+  for (let i = 0; i < 7; i++) {
+    const f = ((S.time * 0.24 + i / 7) % 1);
+    const lx = Math.sin(f * 12 + i) * 44 * (1 - f * 0.5);
+    const ly = 240 - f * 205;
+    ctx.save(); ctx.translate(lx, ly); ctx.rotate(f * 7 + i);
+    ctx.fillRect(-8, -5, 16, 10);
+    ctx.strokeStyle = '#d84a3a'; ctx.lineWidth = 1.4; ctx.strokeRect(-8, -5, 16, 10);
+    ctx.restore();
+  }
+  const g = ctx.createLinearGradient(0, -70, 0, 40);
+  g.addColorStop(0, '#aebfd6'); g.addColorStop(0.5, '#667fa3'); g.addColorStop(1, '#33465f');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.ellipse(0, 8, 190, 46, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#465f80';
+  ctx.beginPath(); ctx.ellipse(0, 24, 140, 30, 0, 0, Math.PI * 2); ctx.fill();
+  const dome = ctx.createRadialGradient(-30, -78, 12, 0, -40, 100);
+  dome.addColorStop(0, 'rgba(225,255,244,0.96)');
+  dome.addColorStop(0.6, 'rgba(110,225,185,0.78)');
+  dome.addColorStop(1, 'rgba(34,110,84,0.9)');
+  ctx.fillStyle = dome;
+  ctx.beginPath(); ctx.ellipse(0, -26, 92, 62, 0, Math.PI, 0); ctx.fill();
+  // Captain Zarg himself, big green head, gold epaulettes, shaking a fist
+  ctx.fillStyle = '#57c96b';
+  ctx.beginPath(); ctx.arc(0, -52, 27, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#10281a';
+  ctx.beginPath(); ctx.ellipse(-10, -56, 6, 9.5, -0.4, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(10, -56, 6, 9.5, 0.4, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#1d4d2a'; ctx.lineWidth = 3.4;
+  ctx.beginPath(); ctx.moveTo(-13, -38); ctx.quadraticCurveTo(0, -31, 13, -38); ctx.stroke();
+  ctx.fillStyle = '#7a2ea0';
+  ctx.beginPath(); ctx.roundRect(-26, -30, 52, 26, 9); ctx.fill();
+  ctx.fillStyle = '#ffbe3c';
+  ctx.beginPath(); ctx.arc(-26, -26, 8, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(26, -26, 8, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#57c96b'; ctx.lineWidth = 9; ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(24, -20);
+  ctx.lineTo(52, -52 + Math.sin(S.time * 7) * 7);
+  ctx.stroke();
+  for (let i = 0; i < 15; i++) {
+    const a = (i / 15) * Math.PI * 2 + S.time * 2.6;
+    ctx.fillStyle = (i + Math.floor(S.time * 9)) % 2 ? '#ffe66d' : '#ff5c7a';
+    ctx.beginPath();
+    ctx.arc(Math.cos(a) * 172, 10 + Math.sin(a) * 34, 7, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+  // boss health bar
+  if (b.announced && !b.dead) {
+    const w = 560, x = VIEW.w / 2 - w / 2, y = 560;
+    ctx.fillStyle = 'rgba(16,24,40,0.8)';
+    ctx.beginPath(); ctx.roundRect(x - 10, y - 30, w + 20, 52, 12); ctx.fill();
+    ctx.fillStyle = '#ffd98a';
+    ctx.font = '900 16px "Trebuchet MS", Verdana, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`🛸 ${b.name}`, VIEW.w / 2, y - 10);
+    ctx.fillStyle = 'rgba(255,255,255,0.16)';
+    ctx.beginPath(); ctx.roundRect(x, y, w, 14, 7); ctx.fill();
+    const f = clamp(b.hp / b.maxHp, 0, 1);
+    const hg = ctx.createLinearGradient(x, 0, x + w, 0);
+    hg.addColorStop(0, '#ff5c5c'); hg.addColorStop(1, '#ffb84d');
+    ctx.fillStyle = hg;
+    if (f > 0.01) { ctx.beginPath(); ctx.roundRect(x, y, w * f, 14, 7); ctx.fill(); }
+  }
+}
+
+function drawRival(ctx, r, cam) {
+  const z = r.z - S.dist;
+  if (z < 26 || z > 4200 || r.dead) return;
+  const p = project(r.x + Math.sin(S.time * 0.9 + r.ph) * 90, r.alt + Math.cos(S.time * 1.3) * 26, z, cam);
+  const s = clamp(p.s * 0.62, 0.04, 1.7);
+  if (p.x < -380 || p.x > VIEW.w + 380) return;
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  ctx.rotate(Math.sin(S.time * 1.1) * 0.16 + (r.spin || 0));
+  ctx.scale(s, s);
+  ctx.globalAlpha = clamp(1 - z / 4800, 0.3, 1);
+  // a gaudy rival biplane-ish racer in villain purple and gold
+  ctx.fillStyle = `hsl(${r.hue} 62% 42%)`;
+  ctx.beginPath(); ctx.ellipse(0, 8, 104, 17, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = `hsl(${r.hue} 70% 56%)`;
+  ctx.beginPath(); ctx.ellipse(0, -4, 92, 13, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#ffbe3c';
+  ctx.fillRect(-104, 2, 208, 6);
+  const body = ctx.createLinearGradient(0, -30, 0, 26);
+  body.addColorStop(0, `hsl(${r.hue} 55% 58%)`);
+  body.addColorStop(1, `hsl(${r.hue} 60% 30%)`);
+  ctx.fillStyle = body;
+  ctx.beginPath(); ctx.ellipse(0, 4, 30, 42, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#2b1c3d';
+  ctx.beginPath(); ctx.ellipse(0, -30, 17, 13, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#f2c79b';
+  ctx.beginPath(); ctx.arc(0, -38, 10.5, 0, Math.PI * 2); ctx.fill();
+  // villain moustache + goggles
+  ctx.fillStyle = '#241430';
+  ctx.beginPath(); ctx.ellipse(0, -31, 11, 4.4, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#ffbe3c'; ctx.lineWidth = 2.6;
+  ctx.beginPath(); ctx.arc(-5, -40, 4.6, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.arc(5, -40, 4.6, 0, Math.PI * 2); ctx.stroke();
+  ctx.fillStyle = '#d84a3a';
+  ctx.beginPath(); ctx.arc(0, -50, 8, Math.PI, 0); ctx.fill();
+  ctx.fillRect(-13, -51, 26, 3.6);
+  // skull-and-stamp roundels
+  for (const sx of [-72, 72]) {
+    ctx.fillStyle = '#f6ecd8';
+    ctx.beginPath(); ctx.arc(sx, 0, 13, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#241430';
+    ctx.font = '900 15px "Trebuchet MS", sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('✉', sx, 1);
+  }
+  ctx.restore();
+  if (r.announced && z < 2600) {
+    ctx.fillStyle = 'rgba(16,24,40,0.78)';
+    ctx.font = '900 15px "Trebuchet MS", Verdana, sans-serif';
+    const label = `⚔ ${r.name} · HP ${'♥'.repeat(Math.max(0, r.hp))}`;
+    const tw = ctx.measureText(label).width + 28;
+    ctx.beginPath(); ctx.roundRect(p.x - tw / 2, p.y - 118 * s - 34, tw, 30, 9); ctx.fill();
+    ctx.fillStyle = '#ffb0c8';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(label, p.x, p.y - 118 * s - 18);
+    ctx.textBaseline = 'alphabetic';
+  }
+}
+
+// Planets and a starfield for the ascent into space on the finale leg.
+function drawSpace(ctx, f, t) {
+  if (f <= 0.01) return;
+  ctx.save();
+  ctx.globalAlpha = clamp(f, 0, 1);
+  const g = ctx.createLinearGradient(0, 0, 0, VIEW.h);
+  g.addColorStop(0, 'rgba(4,6,20,0.96)');
+  g.addColorStop(0.62, 'rgba(10,14,40,0.88)');
+  g.addColorStop(1, 'rgba(24,18,54,0.55)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, VIEW.w, VIEW.h);
+  for (let i = 0; i < 220; i++) {
+    const sx = hash(i * 17 + 5) * VIEW.w;
+    const sy = hash(i * 29 + 9) * (VIEW.h - 90);
+    const tw = 0.5 + 0.5 * Math.sin(t * 2.4 + i * 1.7);
+    ctx.fillStyle = `rgba(255,250,230,${(0.35 + tw * 0.65).toFixed(3)})`;
+    const r = hash(i * 7) > 0.92 ? 2.3 : 1.2;
+    ctx.beginPath(); ctx.arc(sx, sy, r, 0, Math.PI * 2); ctx.fill();
+    if (r > 2) {
+      ctx.strokeStyle = 'rgba(255,250,230,0.5)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(sx - 7, sy); ctx.lineTo(sx + 7, sy);
+      ctx.moveTo(sx, sy - 7); ctx.lineTo(sx, sy + 7);
+      ctx.stroke();
+    }
+  }
+  // ringed planet, big and serene, top left
+  const px = 196, py = 138, pr = 74;
+  const pg = ctx.createRadialGradient(px - 26, py - 28, 10, px, py, pr);
+  pg.addColorStop(0, '#ffe3b0'); pg.addColorStop(0.55, '#e8a75c'); pg.addColorStop(1, '#9a5a34');
+  ctx.fillStyle = pg;
+  ctx.beginPath(); ctx.arc(px, py, pr, 0, Math.PI * 2); ctx.fill();
+  ctx.save();
+  ctx.beginPath(); ctx.arc(px, py, pr, 0, Math.PI * 2); ctx.clip();
+  ctx.fillStyle = 'rgba(160,90,50,0.5)';
+  for (const [yy, hh] of [[-38, 13], [-12, 17], [16, 12], [40, 15]]) {
+    ctx.fillRect(px - pr, py + yy, pr * 2, hh);
+  }
+  ctx.fillStyle = 'rgba(255,240,210,0.55)';
+  ctx.beginPath(); ctx.ellipse(px + 26, py + 8, 24, 11, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  ctx.strokeStyle = 'rgba(255,226,170,0.85)';
+  ctx.lineWidth = 9;
+  ctx.beginPath(); ctx.ellipse(px, py + 8, pr * 1.72, pr * 0.42, -0.16, 0.12, Math.PI - 0.12); ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,210,140,0.55)';
+  ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.ellipse(px, py + 8, pr * 1.95, pr * 0.5, -0.16, Math.PI + 0.12, Math.PI * 2 - 0.12); ctx.stroke();
+  // teal marble planet, right
+  const qx = 1096, qy = 104, qr = 46;
+  const qg = ctx.createRadialGradient(qx - 16, qy - 18, 6, qx, qy, qr);
+  qg.addColorStop(0, '#b8f4e8'); qg.addColorStop(0.55, '#3fa8a0'); qg.addColorStop(1, '#175a66');
+  ctx.fillStyle = qg;
+  ctx.beginPath(); ctx.arc(qx, qy, qr, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = 'rgba(120,220,150,0.75)';
+  ctx.beginPath(); ctx.ellipse(qx - 12, qy - 8, 19, 12, 0.5, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(qx + 16, qy + 16, 14, 9, -0.4, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.8)';
+  ctx.beginPath(); ctx.ellipse(qx, qy - qr + 7, 20, 7, 0, 0, Math.PI * 2); ctx.fill();
+  // small red planet + crescent moon
+  const rx = 892, ry = 196;
+  const rg = ctx.createRadialGradient(rx - 8, ry - 9, 4, rx, ry, 27);
+  rg.addColorStop(0, '#ffb08a'); rg.addColorStop(1, '#a03c28');
+  ctx.fillStyle = rg;
+  ctx.beginPath(); ctx.arc(rx, ry, 27, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = 'rgba(120,44,30,0.7)';
+  ctx.beginPath(); ctx.arc(rx - 8, ry + 6, 6, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(rx + 11, ry - 9, 4.4, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#f4ecd8';
+  ctx.beginPath(); ctx.arc(430, 84, 21, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = 'rgba(8,10,30,0.96)';
+  ctx.beginPath(); ctx.arc(442, 76, 18, 0, Math.PI * 2); ctx.fill();
+  // a shooting star now and then
+  const shoot = (t * 0.14) % 1;
+  if (shoot < 0.16) {
+    const sx = 240 + shoot * 4200, sy = 60 + shoot * 1500;
+    const grad = ctx.createLinearGradient(sx, sy, sx - 130, sy - 46);
+    grad.addColorStop(0, 'rgba(255,255,255,0.95)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx - 130, sy - 46); ctx.stroke();
+  }
+  ctx.restore();
+}
+
 // ---- simulation ----
-function step(dt) {
+function step(rawDt) {
+  // Slow-mo power-up stretches time itself (but never the menus).
+  const dt = (S.slowmo > 0 && S.mode === 'fly') ? rawDt * 0.42 : rawDt;
   S.time += dt;
+  if (S.announcer) { S.announcer.t += rawDt; if (S.announcer.t > 1.7) S.announcer = null; }
+  S.fireCd = Math.max(0, S.fireCd - rawDt);
+  S.magnet = Math.max(0, S.magnet - rawDt);
+  S.shield = Math.max(0, S.shield - rawDt);
+  S.slowmo = Math.max(0, S.slowmo - rawDt);
+  S.fireworks = S.fireworks.filter(f => stepFirework(f, rawDt));
+  // Crowd excitement swells near the home field and at the finale.
+  const nearHome = S.mode === 'fly' && S.legLength && S.dist > S.legLength - 3200;
+  S.cheer = lerp(S.cheer, nearHome || S.mode === 'landed' || S.mode === 'done' ? 1 : 0, 1 - Math.exp(-rawDt * 1.6));
+  if (S.cheer > 0.55 && Math.random() < rawDt * 0.5) cheerBurst(1);
+  // Space ascent on the finale leg: the sky darkens into the stars.
+  const legNow = LEGS[S.leg];
+  const targetSpace = legNow && legNow.space && S.mode !== 'menu'
+    ? clamp((S.dist / Math.max(1, S.legLength || 1) - 0.18) / 0.5, 0, 1) : 0;
+  S.spaceF = lerp(S.spaceF, targetSpace, 1 - Math.exp(-rawDt * 0.8));
   S.prop += dt * (18 + S.throttle * 46);
   if (S.bannerT > 0) S.bannerT -= dt;
   S.shake = Math.max(0, S.shake - dt * 2.4);
@@ -452,6 +852,14 @@ function step(dt) {
       S.boost = Math.min(1, S.boost + (centred ? 0.3 : 0.18));
       if (S.combo >= 4) banner(S.combo >= 7 ? 'ON FIRE! ×' + S.combo : 'STREAK ×' + S.combo,
         S.combo >= 7 ? 'Blue flame — do not miss now' : 'The tail is burning gold');
+      const shout = { 3: ['NICE!', ''], 4: ['STREAK ×4!', 'golden tail!'], 5: ['SUPERB!', ''], 6: ['SPECTACULAR!', ''], 7: ['ON FIRE ×7!', 'blue flame!'], 8: ['UNSTOPPABLE!', ''], 9: ['LEGENDARY ×9!', 'postmaster energy!'] }[S.combo];
+      if (shout) announce(shout[0], shout[1], S.combo >= 7 ? '#6fd8ff' : '#ffb84d');
+      if (ring.gate) {
+        announce('👑 GATE OPEN!', 'the mail is free — bring her home!', '#5fe8c8');
+        cheerBurst(6);
+        S.score += 1000;
+        popup(p.x, p.y - 120, 'GOLDEN GATE +1000', '#5fe8c8');
+      }
     } else {
       ring.missed = true;
       S.combo = 1;
@@ -511,6 +919,159 @@ function step(dt) {
       t.counted = false;
     }
   }
+
+  // Stars: fly through them, or let the magnet vacuum them in.
+  for (const st of S.stars) {
+    if (st.got) continue;
+    const dz = st.z - S.dist;
+    if (S.magnet > 0 && dz > -40 && dz < 520) {
+      st.x = lerp(st.x, S.x, 1 - Math.exp(-dt * 5.5));
+      st.alt = lerp(st.alt, S.alt, 1 - Math.exp(-dt * 5.5));
+      st.z = lerp(st.z, S.dist, 1 - Math.exp(-dt * 4.2));
+    }
+    if (Math.abs(S.dist - st.z) < 42 && Math.hypot(S.x - st.x, S.alt - st.alt) < 74) {
+      st.got = true;
+      S.stats.stars++;
+      const pts = 60 * S.combo;
+      S.score += pts;
+      S.boost = Math.min(1, S.boost + 0.07);
+      const p = project(st.x, st.alt, 70, camera());
+      popup(p.x, p.y - 44, `★ +${pts}`, '#ffe66d');
+      burst(p.x, p.y, '#ffe66d');
+      tone(1568, 0.16, 'sine', 0.1);
+      setTimeout(() => tone(2093, 0.2, 'sine', 0.08), 55);
+      if (S.stats.stars % 10 === 0) announce(`${S.stats.stars} STARS!`, 'the isles sparkle for you', '#ffe66d');
+    }
+  }
+  // Power-up orbs.
+  for (const pw of S.powers) {
+    if (pw.got) continue;
+    if (Math.abs(S.dist - pw.z) < 48 && Math.hypot(S.x - pw.x, S.alt - pw.alt) < 86) {
+      pw.got = true;
+      const st = powerStyle(pw.kind);
+      if (pw.kind === 'magnet') S.magnet = 14;
+      if (pw.kind === 'shield') S.shield = 16;
+      if (pw.kind === 'slowmo') S.slowmo = 6;
+      if (pw.kind === 'fuel') S.fuel = Math.min(1, S.fuel + 0.4);
+      announce(`${st.glyph} ${st.label}!`,
+        pw.kind === 'magnet' ? 'stars fly to you for 14s'
+          : pw.kind === 'shield' ? 'one bubble, zero worries'
+            : pw.kind === 'slowmo' ? 'time bends — thread it easy' : 'tank topped up',
+        st.col);
+      burst(planeScreenX(), planeScreenY() - 60, st.col);
+      tone(659, 0.2, 'triangle', 0.14);
+      setTimeout(() => tone(988, 0.28, 'triangle', 0.13), 90);
+    }
+  }
+  // Gulls scatter as she passes; a brush is only a fright, no damage.
+  for (const g of S.gulls) {
+    g.x += Math.sin(S.time * 1.4 + g.ph) * dt * 34;
+    if (Math.abs(S.dist - g.z) < 30 && Math.hypot(S.x - g.x, S.alt - g.alt) < 90) {
+      g.z = S.dist + 2600 + Math.random() * 1400;
+      g.x = (Math.random() - 0.5) * 820;
+      tone(1900, 0.1, 'square', 0.03, -600);
+    }
+    if (g.z < S.dist - 500) { g.z = S.dist + 3200; g.x = (Math.random() - 0.5) * 820; }
+  }
+  // Hot-air balloons: dodge close for style points, touching still hurts.
+  for (const b of S.balloons) {
+    if (b.hit || b.dodged) continue;
+    if (Math.abs(S.dist - b.z) < 30) {
+      const off = Math.hypot(S.x - b.x, S.alt - b.alt);
+      if (off >= 58 && off < 150) {
+        b.dodged = true;
+        S.stats.dodged++;
+        const pts = 90 * S.combo;
+        S.score += pts;
+        popup(planeScreenX(), planeScreenY() - 130, `BALLOON DODGE +${pts}`, '#ffb0c8');
+        tone(784, 0.18, 'sine', 0.11, 180);
+      }
+    }
+  }
+
+  // ---- combat: her shots, their plasma, rogues and saucers ----
+  const foes = [...S.ufos.filter(u => !u.dead)];
+  if (S.rival && !S.rival.dead) foes.push(S.rival);
+  if (S.boss && !S.boss.dead) foes.push(S.boss);
+  for (const shot of S.shots) {
+    shot.z += dt * 620;
+    shot.t += dt;
+    for (const foe of foes) {
+      if (foe.dead) continue;
+      const big = foe === S.boss;
+      const reach = big ? 300 : foe === S.rival ? 130 : 110;
+      if (Math.abs(shot.z - foe.z) < 70 && Math.hypot(shot.x - foe.x, shot.alt - foe.alt) < reach) {
+        shot.t = 9;
+        foe.hp--;
+        const p = project(foe.x, foe.alt, Math.max(60, foe.z - S.dist), camera());
+        burst(p.x, p.y, '#ffe66d');
+        tone(220, 0.16, 'sawtooth', 0.13, -90);
+        if (foe.hp <= 0) {
+          foe.dead = true;
+          foe.spin = 2.4;
+          const pts = big ? 3000 : foe === S.rival ? 1200 : 350;
+          S.score += pts * Math.max(1, Math.floor(S.combo / 2));
+          S.stats.ufos++;
+          burst(p.x, p.y, '#ff9a5c');
+          burst(p.x, p.y, '#6fd8ff');
+          cheerBurst(big ? 8 : 2);
+          announce(big ? '🛸 MOTHERSHIP DOWN!' : foe === S.rival ? `⚔ ${foe.name} BEATEN!` : '🛸 SAUCER DOWN!',
+            big ? 'Captain Zarg flees — the mail is ours!' : `+${pts} · mail recovered`, '#5fe8c8');
+          tone(98, 0.8, 'sawtooth', 0.2, -50);
+          if (big) S.shake = Math.max(S.shake, 0.8);
+        } else {
+          popup(p.x, p.y - 70, `HIT! HP ${foe.hp}`, '#ffb0c8');
+        }
+        break;
+      }
+    }
+  }
+  S.shots = S.shots.filter(s => s.t < 1.6 && s.z < S.dist + 2600);
+  // Foes shoot slow plasma orbs back — dodge them or shield through.
+  for (const foe of foes) {
+    if (foe.dead) continue;
+    const dz = foe.z - S.dist;
+    if ((foe === S.rival || foe === S.boss) && !foe.announced && dz < 2400 && dz > 0) {
+      foe.announced = true;
+      announce(foe === S.boss ? '🛸 THE MOTHERSHIP!' : `⚔ ${foe.name}!`,
+        foe === S.boss ? '"Zarg takes ALL the stamps!" — SPACE to fire!' : `${foe.taunt} SPACE to fire!`,
+        '#ff8fb0');
+      tone(196, 0.5, 'sawtooth', 0.14, -60);
+    }
+    foe.fireT -= dt;
+    if (dz > 240 && dz < 2300 && foe.fireT <= 0) {
+      foe.fireT = (foe === S.boss ? 0.85 : 1.7) + Math.random() * 1.3;
+      const spread = foe === S.boss ? 3 : 1;
+      for (let k = 0; k < spread; k++) {
+        S.plasma.push({
+          x: foe.x + (k - (spread - 1) / 2) * 90,
+          alt: foe.alt - 20,
+          z: foe.z - 60,
+          vx: (S.x - foe.x) * 0.16 + (k - (spread - 1) / 2) * 26,
+          valt: (S.alt - foe.alt) * 0.16,
+          t: 0,
+        });
+      }
+      tone(880, 0.22, 'sine', 0.05, -520);
+    }
+    // Ramming a foe hurts both.
+    if (Math.abs(dz) < 44 && Math.hypot(S.x - foe.x, S.alt - foe.alt) < (foe === S.boss ? 260 : 96)) {
+      foe.hp -= 2;
+      if (foe.hp <= 0 && !foe.dead) { foe.dead = true; S.stats.ufos++; S.score += 300; }
+      hurt(0.16, 'COLLISION!', 'You traded paint with the enemy');
+    }
+  }
+  for (const orb of S.plasma) {
+    orb.z -= dt * 330;
+    orb.x += orb.vx * dt;
+    orb.alt += orb.valt * dt;
+    orb.t += dt;
+    if (Math.abs(orb.z - S.dist) < 36 && Math.hypot(S.x - orb.x, S.alt - orb.alt) < 62) {
+      orb.t = 9;
+      hurt(0.12, 'PLASMA HIT!', 'Zarg\'s gunners found you — weave!');
+    }
+  }
+  S.plasma = S.plasma.filter(o => o.t < 4 && o.z > S.dist - 300);
 
   // Storm leg: lightning cracks the sky open every few seconds.
   if (leg.storm) {
@@ -615,8 +1176,19 @@ function step(dt) {
     });
   }
 
+  // Engine sputter: a dry tank coughs, pops and shakes her.
+  S.sputter = S.fuel < 0.16 ? clamp(1 - S.fuel / 0.16, 0, 1) : 0;
+  if (S.sputter > 0) {
+    if (Math.random() < dt * (2 + S.sputter * 7)) {
+      tone(74 + Math.random() * 60, 0.09, 'sawtooth', 0.1, -30);
+      S.shake = Math.max(S.shake, 0.14 + S.sputter * 0.2);
+      S.trail.push({ x: planeScreenX() + 30, y: planeScreenY() - 54, r: 7, a: 0.4, t: 0 });
+    }
+    if (Math.random() < dt * 0.35) banner('ENGINE COUGHING!', 'Find a ⛽ orb or glide her home');
+  }
   if (engineOsc && !S.muted) {
-    engineOsc.frequency.value = 52 + S.throttle * 74 + Math.sin(S.time * 31) * 2.5;
+    const cough = S.sputter > 0 && Math.random() < S.sputter * 0.4 ? -26 : 0;
+    engineOsc.frequency.value = 52 + S.throttle * 74 + Math.sin(S.time * 31) * 2.5 + cough;
     if (engineOsc._sub) engineOsc._sub.frequency.value = 26 + S.throttle * 37;
     engineGain.gain.value = (0.028 + S.throttle * 0.03) * (S.view === 'cockpit' ? 0.72 : 1);
   }
@@ -648,6 +1220,13 @@ function step(dt) {
 }
 
 function hurt(amount, title, sub) {
+  if (S.shield > 0) {
+    S.shield = Math.max(0, S.shield - 2.5);
+    banner('🛡 SHIELD HELD!', 'The bubble took the hit — hull untouched');
+    tone(740, 0.25, 'sine', 0.14, 260);
+    burst(planeScreenX(), planeScreenY() - 40, '#4dc9ff');
+    return;
+  }
   S.hull = Math.max(0, S.hull - amount);
   S.shake = 1; S.flash = 0.8; S.combo = 1;
   banner(title, sub);
@@ -665,7 +1244,18 @@ function burst(x, y, color = '#ffe9a8') {
 
 function land() {
   const gentle = S.valt > -8;
+  // Landing mini-game scoring: centreline, sink rate, speed, wings level.
+  const centre = clamp(1 - Math.abs(S.x) / 60, 0, 1);
+  const sink = clamp(1 - Math.abs(S.valt) / 16, 0, 1);
+  const spd = clamp(1 - Math.abs(S.speed - 42) / 34, 0, 1);
+  const level = clamp(1 - Math.abs(S.bank) / 0.5, 0, 1);
+  const grade10 = Math.round((centre * 3 + sink * 3.4 + spd * 1.8 + level * 1.8) * 10) / 10;
+  S.landingScore = { grade10, centre, sink, spd, level };
   let pts = gentle ? 500 : 300;
+  pts += Math.round(grade10 * 60);
+  if (grade10 >= 9) announce('🏆 PERFECT LANDING!', `${grade10.toFixed(1)}/10 — the crowd goes wild!`, '#5fe8c8');
+  else if (grade10 >= 7.5) announce('👏 SMOOTH!', `${grade10.toFixed(1)}/10 landing`, '#8ff0d8');
+  cheerBurst(grade10 >= 8 ? 6 : 3);
   let timeNote = '';
   if (S.parLeft > 0) {
     const bonus = Math.round(S.parLeft) * 10;
@@ -678,7 +1268,8 @@ function land() {
   if (gentle) S.stats.gentle++;
   S.mode = 'landed';
   S.alt = 14;
-  banner(gentle ? 'GREASED IT ON!' : 'DOWN SAFE', `Landing bonus +${pts}${timeNote} — press SPACE to continue`);
+  banner(gentle ? 'GREASED IT ON!' : 'DOWN SAFE',
+    `Landing ${grade10.toFixed(1)}/10 · bonus +${pts}${timeNote} — SPACE to continue`);
   tone(523, 0.3, 'sine', 0.16);
   setTimeout(() => tone(659, 0.3, 'sine', 0.14), 110);
   setTimeout(() => tone(784, 0.5, 'sine', 0.16), 220);
@@ -833,7 +1424,7 @@ function drawMenu(ctx, pal) {
     ['↑ ↓  or  W / S', 'climb and dive (double-tap ↑ = loop!)'],
     ['SHIFT', '🔥 BOOST — rings refill the nitro'],
     ['Mouse · E / Q', 'lean to pointer · throttle'],
-    ['C  cockpit view', 'P  pause ·  M  mute'],
+    ['SPACE  fire!', 'fight saucers & rogues — F photo · C cockpit'],
   ];
   ctx.font = '700 19px "Trebuchet MS", Verdana, sans-serif';
   lines.forEach(([k, v], i) => {
@@ -846,7 +1437,7 @@ function drawMenu(ctx, pal) {
 
   // The evening's route, pinned like a chart on the hangar wall.
   const routeY = 540;
-  const stopX = [252, 446, 640, 834, 1028];
+  const stopX = [190, 370, 550, 730, 910, 1090];
   ctx.strokeStyle = 'rgba(255,217,138,0.75)';
   ctx.lineWidth = 2.4;
   ctx.setLineDash([7, 7]);
@@ -857,7 +1448,7 @@ function drawMenu(ctx, pal) {
   }
   ctx.stroke();
   ctx.setLineDash([]);
-  const stopSubs = ['6 rings', '7 rings', '8 · storm', '8 · snow', '9 · city'];
+  const stopSubs = ['6 rings', '7 rings', '8 · storm', '8 · snow', '9 · city', '👑 GATE · aliens!'];
   LEGS.forEach((leg, i) => {
     const sx = stopX[i];
     ctx.fillStyle = '#ffb84d';
@@ -989,6 +1580,7 @@ function render() {
   }
   const biome = S.mode === 'menu' ? 'isles' : LEGS[S.leg].biome;
   drawSky(ctx, pal, dusk, cam.x / 60);
+  drawSpace(ctx, S.spaceF, S.time);
   drawMountains(ctx, pal, cam.x / 60, dusk, biome);
   drawGround(ctx, pal, cam, S.dist, biome);
   const runwayZ = (S.legLength || 9000) - 1500 - S.dist;
@@ -1010,11 +1602,82 @@ function render() {
     }
   }
 
+  // Whale and dolphins in the sea beside the route (not in space!).
+  if (S.spaceF < 0.6 && S.mode !== 'menu') {
+    const wz = 2600 - (S.dist % 5200);
+    const wp = project(-980, 6, Math.max(420, wz), cam);
+    if (wp.x > -260 && wp.x < VIEW.w + 260) {
+      drawWhale(ctx, wp.x, Math.min(VIEW.h - 120, wp.y + 130), clamp(wp.s * 0.34, 0.16, 1.05), S.time);
+      drawDolphin(ctx, wp.x + 250 * wp.s, Math.min(VIEW.h - 104, wp.y + 148), clamp(wp.s * 0.3, 0.14, 0.9), S.time, 0.2);
+      drawDolphin(ctx, wp.x + 360 * wp.s, Math.min(VIEW.h - 96, wp.y + 158), clamp(wp.s * 0.26, 0.12, 0.8), S.time, 0.65);
+    }
+  }
   // Far things first.
   const sortedRings = [...S.rings].sort((a, b) => b.z - a.z);
-  for (const ring of sortedRings) drawRing(ctx, ring, cam, ring === S.rings[S.ringIdx], S.time);
+  for (const ring of sortedRings) {
+    if (ring.gate) drawGoldenGate(ctx, ring, cam, S.dist, S.time, ring.done);
+    else drawRing(ctx, ring, cam, ring === S.rings[S.ringIdx], S.time);
+  }
   for (const b of [...S.balloons].sort((a, b) => b.z - a.z)) drawBalloon(ctx, b, cam);
   drawBirds(ctx, cam);
+  for (const g of S.gulls) {
+    const z = g.z - S.dist;
+    if (z < 30 || z > 2800) continue;
+    const p = project(g.x, g.alt, z, cam);
+    drawGull(ctx, p.x, p.y, clamp(p.s * 5.2, 3, 26), S.time, g.ph);
+  }
+  // Stars and power orbs.
+  for (const st of [...S.stars].sort((a, b) => b.z - a.z)) {
+    if (st.got) continue;
+    const z = st.z - S.dist;
+    if (z < 26 || z > 3400) continue;
+    const p = project(st.x, st.alt + Math.sin(S.time * 3 + st.ph) * 9, z, cam);
+    const r = clamp(30 * p.s * 0.62, 2.5, 34);
+    drawStar(ctx, p.x, p.y, r, S.time * 1.8 + st.ph, clamp(1 - z / 3800, 0.25, 1));
+  }
+  for (const pw of S.powers) {
+    if (pw.got) continue;
+    const z = pw.z - S.dist;
+    if (z < 26 || z > 3600) continue;
+    const p = project(pw.x, pw.alt + Math.sin(S.time * 2.4) * 11, z, cam);
+    drawPowerOrb(ctx, p.x, p.y, clamp(36 * p.s * 0.62, 4, 42), pw.kind, S.time);
+  }
+  // Enemies.
+  for (const u of [...S.ufos].sort((a, b) => b.z - a.z)) drawUfo(ctx, u, cam);
+  if (S.rival) drawRival(ctx, S.rival, cam);
+  if (S.boss) drawMothership(ctx, S.boss, cam);
+  // Her tracer shots and their plasma orbs.
+  for (const shot of S.shots) {
+    const z = shot.z - S.dist;
+    if (z < 20) continue;
+    const p = project(shot.x, shot.alt, z, cam);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.strokeStyle = 'rgba(140,255,220,0.95)';
+    ctx.lineWidth = clamp(4.4 * p.s, 1.4, 5);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(p.x, p.y);
+    const p2 = project(shot.x, shot.alt, z + 130, cam);
+    ctx.lineTo(p2.x, p2.y);
+    ctx.stroke();
+    ctx.restore();
+  }
+  for (const orb of S.plasma) {
+    const z = orb.z - S.dist;
+    if (z < 18) continue;
+    const p = project(orb.x, orb.alt, z, cam);
+    const r = clamp(26 * p.s * 0.62, 2.5, 30) * (1 + Math.sin(S.time * 14) * 0.16);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const g = ctx.createRadialGradient(p.x, p.y, 1, p.x, p.y, r * 2.2);
+    g.addColorStop(0, 'rgba(255,240,255,0.98)');
+    g.addColorStop(0.35, 'rgba(255,92,180,0.9)');
+    g.addColorStop(1, 'rgba(255,60,140,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(p.x, p.y, r * 2.2, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
   // Fellow posties, far to near, each in her own paint.
   for (const t of [...S.traffic].sort((a, b) => b.z - a.z)) {
     const z = t.z - S.dist;
@@ -1075,12 +1738,29 @@ function render() {
     drawPlane(ctx, 0, 0, 0, 0, 0, 0.92, 1, S.time, LIVERIES[S.livery]);
     ctx.restore();
   }
+  // Shield bubble around her.
+  if (S.shield > 0 && S.mode === 'fly' && S.view !== 'cockpit') {
+    ctx.save();
+    const sr = 168 + Math.sin(S.time * 4) * 7;
+    const sg = ctx.createRadialGradient(px, py - 6, sr * 0.55, px, py - 6, sr);
+    sg.addColorStop(0, 'rgba(90,200,255,0)');
+    sg.addColorStop(0.82, 'rgba(90,200,255,0.1)');
+    sg.addColorStop(1, 'rgba(140,225,255,0.5)');
+    ctx.fillStyle = sg;
+    ctx.beginPath(); ctx.ellipse(px, py - 6, sr * 1.42, sr * 0.72, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(170,235,255,0.75)';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.ellipse(px, py - 6, sr * 1.42, sr * 0.72, 0, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+  }
   for (const p of S.sparks) {
     ctx.fillStyle = p.color;
     ctx.globalAlpha = 1 - p.t / 0.9;
     ctx.beginPath(); ctx.arc(p.x, p.y, 3.2, 0, Math.PI * 2); ctx.fill();
   }
   ctx.globalAlpha = 1;
+  for (const f of S.fireworks) drawFirework(ctx, f);
+  if (S.cheer > 0.04 && S.mode !== 'menu') drawCrowd(ctx, S.time, S.cheer);
   for (const p of S.popups) {
     ctx.globalAlpha = 1 - p.t / 1.5;
     ctx.font = '900 30px "Trebuchet MS", Verdana, sans-serif';
@@ -1113,8 +1793,16 @@ function render() {
   ctx.fillStyle = vg;
   ctx.fillRect(0, 0, VIEW.w, VIEW.h);
 
+  drawAnnouncer(ctx, S.announcer);
   if (S.mode === 'menu') {
     drawMenu(ctx, pal);
+    return;
+  }
+  if (S.photo && S.mode === 'fly') {
+    ctx.fillStyle = 'rgba(246,236,216,0.75)';
+    ctx.font = '700 15px "Trebuchet MS", Verdana, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText('📸 F', VIEW.w - 18, VIEW.h - 16);
     return;
   }
 
@@ -1164,6 +1852,35 @@ function render() {
     ctx.fillStyle = bg;
     if (S.boost > 0.01) { ctx.beginPath(); ctx.roundRect(bx, by, bw * S.boost, 10, 5); ctx.fill(); }
   }
+  if (S.mode === 'fly' || S.mode === 'landed') {
+    drawMinimap(ctx, {
+      dist: S.dist, legLength: S.legLength || 1, rings: S.rings,
+      stars: S.stars, time: S.time,
+    });
+    // Active power-up timers, left under the mission card.
+    const active = [];
+    if (S.magnet > 0) active.push(['🧲 MAGNET', S.magnet, '#ff8fb0']);
+    if (S.shield > 0) active.push(['🛡 SHIELD', S.shield, '#8fd8ff']);
+    if (S.slowmo > 0) active.push(['⏳ SLOW-MO', S.slowmo, '#cdb0ff']);
+    active.forEach(([label, left, col], i) => {
+      const y = 196 + i * 36;
+      ctx.fillStyle = 'rgba(16,24,40,0.78)';
+      ctx.beginPath(); ctx.roundRect(112, y, 176, 30, 9); ctx.fill();
+      ctx.fillStyle = col;
+      ctx.font = '900 14px "Trebuchet MS", Verdana, sans-serif';
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText(`${label} ${Math.ceil(left)}s`, 124, y + 16);
+      ctx.textBaseline = 'alphabetic';
+    });
+    // Star count chip.
+    ctx.fillStyle = 'rgba(16,24,40,0.78)';
+    ctx.beginPath(); ctx.roundRect(112, 196 + active.length * 36, 176, 30, 9); ctx.fill();
+    ctx.fillStyle = '#ffe66d';
+    ctx.font = '900 14px "Trebuchet MS", Verdana, sans-serif';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(`★ STARS ${S.stats.stars}   🛸 ${S.stats.ufos}`, 124, 196 + active.length * 36 + 16);
+    ctx.textBaseline = 'alphabetic';
+  }
   drawMissionCard(ctx, {
     title: leg.title,
     detail: `${leg.name.split('·')[1].trim()} — ring ${Math.min(S.ringIdx + 1, leg.rings)} of ${leg.rings}`,
@@ -1197,10 +1914,10 @@ function render() {
   }
   if (S.mode === 'done') {
     drawEndCard(ctx, 'MAIL DELIVERED!', [
-      'Five legs, one sunset, every island served.',
+      'Six legs, one sunset, the mail rescued from Captain Zarg!',
       `Final score ${S.finalScore} · best combo ×${S.bestCombo}`,
       `Rings ${S.stats.ringsHit}/${TOTAL_RINGS} threaded · ${S.stats.centred} centred · ${S.stats.gentle} greased landings`,
-      `${S.stats.onTime} on-time deliveries · ${S.stats.nearMiss} near misses waved at`,
+      `${S.stats.onTime} on-time · ★ ${S.stats.stars} stars · 🛸 ${S.stats.ufos} foes down · ${S.stats.dodged} balloon dodges`,
       `Fuel ${Math.round(S.fuel * 100)}% · hull ${Math.round(S.hull * 100)}% · best sortie ${S.best}`,
     ], gradeFor(S.finalScore));
   }
@@ -1269,6 +1986,39 @@ function applyStateParam() {
     S.lightning = 0.9;
     S.bolt = [{ x: 930, y: 20 }, { x: 890, y: 90 }, { x: 945, y: 160 }, { x: 905, y: 240 }, { x: 950, y: 330 }];
     S.parLeft = 88;
+    S.bannerT = 0;
+  } else if (state === 'finale') {
+    startLeg(5);
+    S.dist = S.legLength * 0.58; S.x = -20; S.alt = 330; S.speed = 70;
+    S.throttle = 0.85; S.score = 12480; S.combo = 8; S.fuel = 0.52; S.hull = 0.84;
+    S.ringIdx = 6;
+    for (let i = 0; i < 6; i++) S.rings[i].done = true;
+    S.rings[6].z = S.dist + 980; S.rings[6].x = 0; S.rings[6].alt = 330;
+    if (S.boss) { S.boss.z = S.dist + 2400; S.boss.alt = 470; S.boss.announced = true; S.boss.hp = 17; }
+    S.ufos[0].z = S.dist + 950; S.ufos[0].x = -430; S.ufos[0].alt = 400;
+    S.ufos[1].z = S.dist + 1500; S.ufos[1].x = 480; S.ufos[1].alt = 300;
+    S.stars.forEach((st, i) => { if (i < 9) { st.z = S.dist + 380 + i * 150; st.x = Math.sin(i * 0.9) * 190; st.alt = 330 + Math.cos(i * 0.9) * 70; } });
+    S.shield = 12; S.magnet = 9;
+    S.stats.stars = 23; S.stats.ufos = 5;
+    S.announcer = { text: '🛸 THE MOTHERSHIP!', sub: '"Zarg takes ALL the stamps!" — SPACE to fire!', color: '#ff8fb0', t: 0.35 };
+    cheerBurst(3);
+    S.parLeft = 96;
+    S.bannerT = 0;
+  } else if (state === 'battle') {
+    startLeg(2);
+    S.dist = S.legLength * 0.52; S.x = 10; S.alt = 320; S.speed = 68;
+    S.throttle = 0.82; S.score = 5310; S.combo = 6; S.fuel = 0.58; S.hull = 0.8;
+    S.ringIdx = 4;
+    for (let i = 0; i < 4; i++) S.rings[i].done = true;
+    S.rings[4].z = S.dist + 520; S.rings[4].x = 0; S.rings[4].alt = 330;
+    if (S.rival) { S.rival.z = S.dist + 1050; S.rival.x = 300; S.rival.alt = 370; S.rival.announced = true; S.rival.hp = 3; }
+    S.ufos[0].z = S.dist + 780; S.ufos[0].x = -400; S.ufos[0].alt = 410;
+    S.stars.forEach((st, i) => { if (i < 7) { st.z = S.dist + 330 + i * 140; st.x = Math.sin(i) * 170; st.alt = 325 + Math.cos(i) * 60; } });
+    S.plasma.push({ x: -140, alt: 360, z: S.dist + 620, vx: 0, valt: 0, t: 0 });
+    S.plasma.push({ x: 190, alt: 300, z: S.dist + 880, vx: 0, valt: 0, t: 0 });
+    S.shots.push({ x: 10, alt: 326, z: S.dist + 420, t: 0 });
+    S.stats.stars = 14; S.stats.ufos = 2;
+    S.parLeft = 82;
     S.bannerT = 0;
   } else if (state === 'approach') {
     startLeg(1);
