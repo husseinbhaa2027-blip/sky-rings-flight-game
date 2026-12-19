@@ -272,10 +272,16 @@ export function drawGoldenGate(ctx, ring, cam, dist, t, opened) {
   ctx.beginPath(); ctx.arc(p.x, p.y, r * 1.9, 0, Math.PI * 2); ctx.fill();
   ctx.lineWidth = Math.max(3, r * 0.085);
   ctx.strokeStyle = opened ? '#5fe8c8' : '#ffbe3c';
-  ctx.shadowColor = opened ? 'rgba(95,232,200,0.9)' : 'rgba(255,190,60,0.95)';
-  ctx.shadowBlur = Math.min(42, r * 0.3);
+  // Additive double-stroke glow instead of shadowBlur (perf).
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.strokeStyle = opened ? 'rgba(95,232,200,0.35)' : 'rgba(255,190,60,0.38)';
+  ctx.lineWidth = Math.max(7, r * 0.2);
   ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.stroke();
-  ctx.shadowBlur = 0;
+  ctx.restore();
+  ctx.lineWidth = Math.max(3, r * 0.085);
+  ctx.strokeStyle = opened ? '#5fe8c8' : '#ffbe3c';
+  ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.stroke();
   ctx.lineWidth = Math.max(1.6, r * 0.035);
   ctx.strokeStyle = 'rgba(255,248,220,0.95)';
   ctx.beginPath(); ctx.arc(p.x, p.y, r * 0.9, 0, Math.PI * 2); ctx.stroke();
