@@ -238,6 +238,8 @@ export function drawGround(ctx, pal, cam, dist, biome = 'isles') {
       const pFarR = project(wx + 130, 0, zFar, cam);
       const pNearL = project(wx - 130, 0, zNear, cam);
       const pNearR = project(wx + 130, 0, zNear, cam);
+      // Cull strips wholly off-screen (margin covers bank tilt, shake, FOV kick).
+      if (Math.max(pFarR.x, pNearR.x) < -180 || Math.min(pFarL.x, pNearL.x) > VIEW.w + 180) continue;
       const pick = hash(segFar * 31 + c * 7);
       let col = (segFar + c) % 2 === 0 ? pal[3] : pal[4];
       if (pick > 0.86) col = mixColor([222, 190, 96], pal[3], 0.25); // wheat
@@ -265,13 +267,13 @@ export function drawGround(ctx, pal, cam, dist, biome = 'isles') {
       if (r < 9 && pick >= 0.1) {
         ctx.strokeStyle = css(mixColor(col, [30, 60, 34], 0.35), 0.35);
         ctx.lineWidth = 1.4;
+        ctx.beginPath();
         for (let sLine = 1; sLine < 5; sLine++) {
           const f = sLine / 5;
-          ctx.beginPath();
           ctx.moveTo(lerp(pFarL.x, pFarR.x, f), yFar);
           ctx.lineTo(lerp(pNearL.x, pNearR.x, f), yNear);
-          ctx.stroke();
         }
+        ctx.stroke();
       }
       // Lit windows stipple the near city blocks at dusk.
       if (city && r < 8) {

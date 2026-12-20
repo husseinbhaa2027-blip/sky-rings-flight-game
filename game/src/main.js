@@ -58,7 +58,7 @@ const S = {
   traffic: [],            // other mail planes sharing the sky
   boost: 1, boosting: false, fov: 0,
   rollT: 0, rollDir: 1, loopT: 0, lastTap: { dir: 0, t: -9 }, lastClimbTap: -9,
-  gForce: 0, beat: 0, nextNote: 0, musicStep: 0,
+  gForce: 0, beat: 0, nextNote: 0, musicStep: 0, musicT: 0,
   legTime: 0, parLeft: 0, parExpired: false,
   lightning: 0, bolt: null, nextBolt: 4,
   livery: 0,
@@ -114,10 +114,10 @@ function drawGlow(ctx, x, y, r, color, alpha = 1) {
   ctx.globalAlpha = alpha;
   ctx.drawImage(glowSprite(color), x - r, y - r, r * 2, r * 2);
   ctx.restore();
-  if (S.quality >= 2) emissivePts.push([x, y, r, color]);
+  if (S.quality >= 1) emissivePts.push([x, y, r, color]);
 }
 function bloomPass(ctx) {
-  if (S.quality < 2 || !emissivePts.length) return;
+  if (S.quality < 1 || !emissivePts.length) return;
   emissiveCtx.clearRect(0, 0, emissive.width, emissive.height);
   emissiveCtx.globalCompositeOperation = 'lighter';
   for (const [x, y, r, color] of emissivePts) {
@@ -130,6 +130,22 @@ function bloomPass(ctx) {
   ctx.imageSmoothingEnabled = true;
   ctx.drawImage(emissive, 0, 0, VIEW.w, VIEW.h);
   ctx.restore();
+}
+
+// Vignette is a full-screen radial gradient: expensive to fill every frame
+// in software raster, so it is painted once and blitted.
+let vignetteCanvas = null;
+function drawVignette(ctx) {
+  if (!vignetteCanvas) {
+    vignetteCanvas = document.createElement('canvas');
+    vignetteCanvas.width = VIEW.w; vignetteCanvas.height = VIEW.h;
+    const g = vignetteCanvas.getContext('2d');
+    const vg = g.createRadialGradient(VIEW.w / 2, VIEW.h / 2, 420, VIEW.w / 2, VIEW.h / 2, 900);
+    vg.addColorStop(0, 'rgba(8,12,24,0)');
+    vg.addColorStop(1, 'rgba(8,12,24,0.34)');
+    g.fillStyle = vg; g.fillRect(0, 0, VIEW.w, VIEW.h);
+  }
+  ctx.drawImage(vignetteCanvas, 0, 0, VIEW.w, VIEW.h);
 }
 
 // Pooled sparks, hard cap 600 particles across every system.
@@ -269,7 +285,7 @@ function startLeg(i) {
   }
   if (leg.finale) {
     S.boss = {
-      name: 'THE MOTHERSHIP OF ZARG', z: made.length - 2600, x: 0, alt: 400,
+      name: 'THE MOTHERSHIP OF ZARG', z: made.length - 2600, x: 0, alt: 500,
       hp: 26, maxHp: 26, ph: 0, fireT: 1.4, dead: false, announced: false, spin: 0,
       dying: 0, phase: 1,
     };
@@ -338,7 +354,7 @@ function cheerBurst(n = 3) {
     S.fireworks.push(makeFirework(140 + Math.random() * (VIEW.w - 280), VIEW.h - 60));
   }
   tone(880, 0.18, 'sine', 0.1, 320);
-  setTimeout(() => tone(1174, 0.22, 'sine', 0.09, 240), 120);
+  tone(1174, 0.22, 'sine', 0.09, 240, 0.120);
 }
 
 // ---- sound: tiny synthesized engine, chimes and thuds (WebAudio) ----
@@ -388,7 +404,7 @@ function ensureAudio() {
       data[i] = last * 3.2;
     }
     const noise = AC.createBufferSource();
-    noise.buffer = buffer; noise.loop = true;
+    noise.buffer = buffer; noise.loop = true; noiseBuf = buffer;
     windFilter = AC.createBiquadFilter();
     windFilter.type = 'bandpass'; windFilter.frequency.value = 620; windFilter.Q.value = 0.55;
     windGain = AC.createGain(); windGain.gain.value = 0.0;
@@ -396,25 +412,55 @@ function ensureAudio() {
     noise.start();
   } catch { AC = null; }
 }
-function tone(freq, dur, type = 'sine', vol = 0.16, slide = 0) {
+// `when` is seconds from now on the audio clock (sample-accurate, no setTimeout
+// jitter); a 4 ms attack ramp removes the click of an instant-on oscillator.
+function tone(freq, dur, type = 'sine', vol = 0.16, slide = 0, when = 0) {
   if (!AC || S.muted) return;
+  const t0 = AC.currentTime + Math.max(0, when);
   const o = AC.createOscillator(), g = AC.createGain();
-  o.type = type; o.frequency.value = freq;
-  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, freq + slide), AC.currentTime + dur);
-  g.gain.setValueAtTime(vol, AC.currentTime);
-  g.gain.exponentialRampToValueAtTime(0.001, AC.currentTime + dur);
+  o.type = type; o.frequency.setValueAtTime(freq, t0);
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, freq + slide), t0 + dur);
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.linearRampToValueAtTime(vol, t0 + 0.004);
+  g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
   o.connect(g).connect(sfxBus || AC.destination);
-  o.start(); o.stop(AC.currentTime + dur);
+  o.start(t0); o.stop(t0 + dur + 0.02);
+}
+let noiseBuf = null;
+// Filtered-noise sweep: boost whoosh, passing-wind swells.
+function whoosh(dur = 0.7, from = 400, to = 3600, vol = 0.14) {
+  if (!AC || S.muted || !noiseBuf) return;
+  const t = AC.currentTime, src = AC.createBufferSource();
+  src.buffer = noiseBuf;
+  const f = AC.createBiquadFilter(); f.type = 'bandpass'; f.Q.value = 0.9;
+  f.frequency.setValueAtTime(from, t); f.frequency.exponentialRampToValueAtTime(to, t + dur);
+  const g = AC.createGain();
+  g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + dur * 0.25);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  src.connect(f).connect(g).connect(sfxBus);
+  src.start(t); src.stop(t + dur + 0.05);
+}
+// Explosion: low-passed noise sweeping down plus a sub thump.
+function boom(vol = 0.24) {
+  if (!AC || S.muted || !noiseBuf) return;
+  const t = AC.currentTime, src = AC.createBufferSource();
+  src.buffer = noiseBuf;
+  const f = AC.createBiquadFilter(); f.type = 'lowpass';
+  f.frequency.setValueAtTime(1400, t); f.frequency.exponentialRampToValueAtTime(80, t + 0.8);
+  const g = AC.createGain();
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.85);
+  src.connect(f).connect(g).connect(sfxBus); src.start(t); src.stop(t + 0.9);
+  tone(78, 0.5, 'sine', vol * 1.1, -44);
 }
 function chime(combo, centred = false) {
   // Pentatonic ladder: every combo step climbs a scale degree, never sour.
   const LADDER = [0, 2, 4, 7, 9, 12, 14, 16, 19];
   const base = 587.3 * Math.pow(2, LADDER[Math.min(combo, 8)] / 12);
   tone(base, 0.35, 'sine', 0.18);
-  setTimeout(() => tone(base * 1.5, 0.4, 'sine', 0.14), 70);
+  tone(base * 1.5, 0.4, 'sine', 0.14, 0, 0.070);
   if (centred) {
-    setTimeout(() => tone(base * 2, 0.5, 'sine', 0.15), 140);
-    setTimeout(() => tone(base * 2.5, 0.55, 'triangle', 0.1), 215);
+    tone(base * 2, 0.5, 'sine', 0.15, 0, 0.140);
+    tone(base * 2.5, 0.55, 'triangle', 0.1, 0, 0.215);
   }
 }
 
@@ -424,7 +470,7 @@ function fuelWarning() {
   if (S.time - lastFuelWarn < 4) return;
   lastFuelWarn = S.time;
   tone(1180, 0.12, 'square', 0.045);
-  setTimeout(() => tone(1180, 0.12, 'square', 0.045), 180);
+  tone(1180, 0.12, 'square', 0.045, 0, 0.180);
 }
 
 // ---- input ----
@@ -519,9 +565,8 @@ canvas.addEventListener('pointerdown', e => {
     S.mouse = { x: mx, y: my };
     return;
   }
-  if (S.titleT > 0 && my > 484 && my < 566) {
-    const stopX = [190, 370, 550, 730, 910, 1090];
-    const idx = stopX.findIndex(sx => Math.abs(mx - sx) < 78);
+  if (S.titleT > 0 && my > CHIP.y - 6 && my < CHIP.y + CHIP.h + 6) {
+    const idx = LEGS.findIndex((_, i) => mx >= chipX(i) && mx <= chipX(i) + CHIP.w);
     if (idx >= 0) { jumpToLeg(idx); return; }
   }
   if (S.mode === 'menu' && my > 588 && my < 632) {
@@ -628,8 +673,8 @@ function bossBarGradient(ctx, x, w) {
 function drawMothership(ctx, b, cam) {
   const z = b.z - S.dist;
   if (z < 30 || z > 5600 || (b.dead && !(b.dying > 0))) return;
-  const p = project(b.x + Math.sin(S.time * 0.5) * 60, b.alt, z, cam);
-  const s = clamp(p.s * 2.6, 0.06, 3.4);
+  const p = project(b.x, b.alt, z, cam);
+  const s = clamp(p.s * 1.85, 0.06, 2.5);
   ctx.save();
   ctx.translate(p.x, p.y + (b.dying > 0 ? (2.4 - b.dying) * 46 : 0));
   if (b.dying > 0) ctx.rotate((2.4 - b.dying) * 0.14 + (Math.random() - 0.5) * 0.03);
@@ -691,6 +736,24 @@ function drawMothership(ctx, b, cam) {
     ctx.arc(Math.cos(a) * 172, 10 + Math.sin(a) * 34, 7, 0, Math.PI * 2);
     ctx.fill();
   }
+  // Underside tractor glow and a charge-up flare in the half second before each
+  // plasma volley (the telegraph that keeps the fight fair).
+  if (!b.dead) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const belly = ctx.createRadialGradient(0, 40, 4, 0, 40, 150);
+    belly.addColorStop(0, 'rgba(130,255,210,0.55)'); belly.addColorStop(1, 'rgba(130,255,210,0)');
+    ctx.fillStyle = belly; ctx.beginPath(); ctx.ellipse(0, 40, 150, 40, 0, 0, Math.PI * 2); ctx.fill();
+    if (b.announced && b.fireT < 0.6 && z > 240 && z < 2300) {
+      const k = 1 - Math.max(0, b.fireT) / 0.6;
+      const cg = ctx.createRadialGradient(0, 36, 2, 0, 36, 30 + k * 80);
+      cg.addColorStop(0, `rgba(255,235,250,${0.55 + k * 0.4})`);
+      cg.addColorStop(0.4, `rgba(255,80,170,${0.5 * k + 0.1})`);
+      cg.addColorStop(1, 'rgba(255,60,140,0)');
+      ctx.fillStyle = cg; ctx.beginPath(); ctx.arc(0, 36, 30 + k * 80, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
   // Glowing reactor weak points (additive), pulsing faster each phase.
   if (!b.dead) {
     ctx.save();
@@ -709,22 +772,6 @@ function drawMothership(ctx, b, cam) {
     ctx.restore();
   }
   ctx.restore();
-  // boss health bar
-  if (b.announced && !b.dead) {
-    // Slim bar top-centre under the delivery chip — never over the plane.
-    const w = 440, x = VIEW.w / 2 - w / 2, y = 134;
-    ctx.fillStyle = 'rgba(16,24,40,0.66)';
-    ctx.beginPath(); ctx.roundRect(x - 10, y - 6, w + 20, 40, 11); ctx.fill();
-    ctx.fillStyle = '#ffd98a';
-    ctx.font = '900 13px "Trebuchet MS", Verdana, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(`🛸 ${b.name}`, VIEW.w / 2, y + 8);
-    ctx.fillStyle = 'rgba(255,255,255,0.16)';
-    ctx.beginPath(); ctx.roundRect(x, y + 15, w, 10, 5); ctx.fill();
-    const f = clamp(b.hp / b.maxHp, 0, 1);
-    ctx.fillStyle = bossBarGradient(ctx, x, w);
-    if (f > 0.01) { ctx.beginPath(); ctx.roundRect(x, y + 15, w * f, 10, 5); ctx.fill(); }
-  }
 }
 
 function drawRival(ctx, r, cam) {
@@ -787,88 +834,154 @@ function drawRival(ctx, r, cam) {
 }
 
 // Planets and a starfield for the ascent into space on the finale leg.
-let spaceLayerCache = null;
-function spaceLayer() {
-  if (spaceLayerCache) return spaceLayerCache;
+// The space backdrop (gradient, planets, moon, most stars) is static, so it is
+// painted once into an offscreen canvas; only a few stars twinkle live.
+let spaceStatic = null;
+const SPACE_STARS = Array.from({ length: 220 }, (_, i) => ({
+  x: hash(i * 17 + 5) * VIEW.w, y: hash(i * 29 + 9) * (VIEW.h - 90), i,
+  big: hash(i * 7) > 0.92, live: i % 5 === 0,
+}));
+function buildSpaceStatic() {
   const c = document.createElement('canvas');
   c.width = VIEW.w; c.height = VIEW.h;
   const g = c.getContext('2d');
-  const grad = g.createLinearGradient(0, 0, 0, VIEW.h);
-  grad.addColorStop(0, 'rgba(4,6,20,0.96)');
-  grad.addColorStop(0.62, 'rgba(10,14,40,0.88)');
-  grad.addColorStop(1, 'rgba(24,18,54,0.55)');
-  g.fillStyle = grad;
-  g.fillRect(0, 0, VIEW.w, VIEW.h);
-  spaceLayerCache = c;
+  const bg = g.createLinearGradient(0, 0, 0, VIEW.h);
+  bg.addColorStop(0, 'rgba(4,6,20,0.96)');
+  bg.addColorStop(0.62, 'rgba(10,14,40,0.88)');
+  bg.addColorStop(1, 'rgba(24,18,54,0.55)');
+  g.fillStyle = bg; g.fillRect(0, 0, VIEW.w, VIEW.h);
+  // faint nebula wash so the black is never flat
+  const neb = g.createRadialGradient(760, 150, 10, 760, 150, 420);
+  neb.addColorStop(0, 'rgba(120,70,190,0.22)'); neb.addColorStop(1, 'rgba(120,70,190,0)');
+  g.fillStyle = neb; g.fillRect(0, 0, VIEW.w, VIEW.h);
+  const neb2 = g.createRadialGradient(300, 330, 10, 300, 330, 360);
+  neb2.addColorStop(0, 'rgba(40,120,200,0.16)'); neb2.addColorStop(1, 'rgba(40,120,200,0)');
+  g.fillStyle = neb2; g.fillRect(0, 0, VIEW.w, VIEW.h);
+  g.fillStyle = 'rgba(255,250,230,0.72)';
+  for (const st of SPACE_STARS) {
+    if (st.big || st.live) continue;
+    g.fillRect(st.x, st.y, 1.6, 1.6);
+  }
+  // ringed planet, big and serene, top left
+  const px = 196, py = 138, pr = 74;
+  const pg = g.createRadialGradient(px - 26, py - 28, 10, px, py, pr);
+  pg.addColorStop(0, '#ffe3b0'); pg.addColorStop(0.55, '#e8a75c'); pg.addColorStop(1, '#9a5a34');
+  g.fillStyle = pg;
+  g.beginPath(); g.arc(px, py, pr, 0, Math.PI * 2); g.fill();
+  g.save();
+  g.beginPath(); g.arc(px, py, pr, 0, Math.PI * 2); g.clip();
+  g.fillStyle = 'rgba(160,90,50,0.5)';
+  for (const [yy, hh] of [[-38, 13], [-12, 17], [16, 12], [40, 15]]) {
+    g.fillRect(px - pr, py + yy, pr * 2, hh);
+  }
+  g.fillStyle = 'rgba(255,240,210,0.55)';
+  g.beginPath(); g.ellipse(px + 26, py + 8, 24, 11, 0, 0, Math.PI * 2); g.fill();
+  g.restore();
+  g.strokeStyle = 'rgba(255,226,170,0.85)';
+  g.lineWidth = 9;
+  g.beginPath(); g.ellipse(px, py + 8, pr * 1.72, pr * 0.42, -0.16, 0.12, Math.PI - 0.12); g.stroke();
+  g.strokeStyle = 'rgba(255,210,140,0.55)';
+  g.lineWidth = 5;
+  g.beginPath(); g.ellipse(px, py + 8, pr * 1.95, pr * 0.5, -0.16, Math.PI + 0.12, Math.PI * 2 - 0.12); g.stroke();
+  // teal marble planet, right
+  const qx = 1096, qy = 104, qr = 46;
+  const qg = g.createRadialGradient(qx - 16, qy - 18, 6, qx, qy, qr);
+  qg.addColorStop(0, '#b8f4e8'); qg.addColorStop(0.55, '#3fa8a0'); qg.addColorStop(1, '#175a66');
+  g.fillStyle = qg;
+  g.beginPath(); g.arc(qx, qy, qr, 0, Math.PI * 2); g.fill();
+  g.fillStyle = 'rgba(120,220,150,0.75)';
+  g.beginPath(); g.ellipse(qx - 12, qy - 8, 19, 12, 0.5, 0, Math.PI * 2); g.fill();
+  g.beginPath(); g.ellipse(qx + 16, qy + 16, 14, 9, -0.4, 0, Math.PI * 2); g.fill();
+  g.fillStyle = 'rgba(255,255,255,0.8)';
+  g.beginPath(); g.ellipse(qx, qy - qr + 7, 20, 7, 0, 0, Math.PI * 2); g.fill();
+  // small red planet + crescent moon
+  const rx = 892, ry = 196;
+  const rg = g.createRadialGradient(rx - 8, ry - 9, 4, rx, ry, 27);
+  rg.addColorStop(0, '#ffb08a'); rg.addColorStop(1, '#a03c28');
+  g.fillStyle = rg;
+  g.beginPath(); g.arc(rx, ry, 27, 0, Math.PI * 2); g.fill();
+  g.fillStyle = 'rgba(120,44,30,0.7)';
+  g.beginPath(); g.arc(rx - 8, ry + 6, 6, 0, Math.PI * 2); g.fill();
+  g.beginPath(); g.arc(rx + 11, ry - 9, 4.4, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#f4ecd8';
+  g.beginPath(); g.arc(430, 84, 21, 0, Math.PI * 2); g.fill();
+  g.fillStyle = 'rgba(8,10,30,0.96)';
+  g.beginPath(); g.arc(442, 76, 18, 0, Math.PI * 2); g.fill();
   return c;
+}
+// Boss bar lives in the top HUD (where the route strip normally is), so the
+// mothership and the plane are never covered by it.
+function drawBossBar(ctx, b) {
+  const w = 480, h = 62, x = VIEW.w / 2 - w / 2, y = 164;
+  ctx.save();
+  ctx.fillStyle = 'rgba(16,10,34,0.82)';
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, 12); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,120,170,0.75)'; ctx.lineWidth = 1.8;
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, 12); ctx.stroke();
+  ctx.fillStyle = '#ffd9e6';
+  ctx.font = '900 15px "Trebuchet MS", Verdana, sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(`🛸 ${b.name}  ·  PHASE ${b.phase || 1}/3`, VIEW.w / 2, y + 17);
+  const bx = x + 16, bw = w - 32, by = y + 32, bh = 16;
+  ctx.fillStyle = 'rgba(255,255,255,0.16)';
+  ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 8); ctx.fill();
+  const f = clamp(b.hp / b.maxHp, 0, 1);
+  const hg = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+  hg.addColorStop(0, '#ff3d6e'); hg.addColorStop(1, '#ffb84d');
+  ctx.fillStyle = hg;
+  if (f > 0.01) { ctx.beginPath(); ctx.roundRect(bx, by, bw * f, bh, 8); ctx.fill(); }
+  ctx.fillStyle = 'rgba(255,255,255,0.7)';
+  for (const m of [1 / 3, 2 / 3]) ctx.fillRect(bx + bw * m - 1, by - 2, 2, bh + 4);
+  ctx.restore();
+}
+
+// Finale ground: the city dims to a night-side Earth under a glowing
+// atmosphere line, warm city lights streaming past underneath.
+function drawSpaceGround(ctx, f, dist) {
+  if (f <= 0.02) return;
+  const hz = VIEW.horizon;
+  ctx.save();
+  const veil = ctx.createLinearGradient(0, hz - 230, 0, VIEW.h);
+  veil.addColorStop(0, 'rgba(6,10,34,0)');
+  veil.addColorStop(0.33, `rgba(6,10,34,${(0.72 * f).toFixed(3)})`);
+  veil.addColorStop(1, `rgba(10,10,44,${(0.64 * f).toFixed(3)})`);
+  ctx.fillStyle = veil; ctx.fillRect(0, hz - 230, VIEW.w, VIEW.h - hz + 230);
+  ctx.globalCompositeOperation = 'lighter';
+  const atm = ctx.createLinearGradient(0, hz - 70, 0, hz + 54);
+  atm.addColorStop(0, 'rgba(70,150,255,0)');
+  atm.addColorStop(0.58, `rgba(110,200,255,${(0.5 * f).toFixed(3)})`);
+  atm.addColorStop(0.66, `rgba(200,240,255,${(0.85 * f).toFixed(3)})`);
+  atm.addColorStop(1, 'rgba(50,110,255,0)');
+  ctx.fillStyle = atm; ctx.fillRect(0, hz - 70, VIEW.w, 124);
+  for (let i = 0; i < 80; i++) {
+    const u = (hash(i * 13 + 1) + dist * 0.00011 * (0.5 + hash(i * 5))) % 1;
+    const y = hz + 26 + u * u * (VIEW.h - hz - 40);
+    const x = VIEW.w / 2 + (hash(i * 7 + 2) - 0.5) * (80 + u * 2100);
+    const r = 0.8 + u * 2.6;
+    ctx.fillStyle = `rgba(255,${190 + (i % 4) * 14},110,${(f * (0.35 + u * 0.55)).toFixed(3)})`;
+    ctx.fillRect(x - r, y - r, r * 2, r * 1.4);
+  }
+  ctx.restore();
 }
 
 function drawSpace(ctx, f, t) {
   if (f <= 0.01) return;
+  if (!spaceStatic) spaceStatic = buildSpaceStatic();
   ctx.save();
   ctx.globalAlpha = clamp(f, 0, 1);
-  ctx.drawImage(spaceLayer(), 0, 0);
-  for (let i = 0; i < 220; i++) {
-    const sx = hash(i * 17 + 5) * VIEW.w;
-    const sy = hash(i * 29 + 9) * (VIEW.h - 90);
-    const tw = 0.5 + 0.5 * Math.sin(t * 2.4 + i * 1.7);
+  ctx.drawImage(spaceStatic, 0, 0, VIEW.w, VIEW.h);
+  for (const st of SPACE_STARS) {
+    if (!st.big && !st.live) continue;
+    const tw = 0.5 + 0.5 * Math.sin(t * 2.4 + st.i * 1.7);
     ctx.fillStyle = `rgba(255,250,230,${(0.35 + tw * 0.65).toFixed(3)})`;
-    const r = hash(i * 7) > 0.92 ? 2.3 : 1.2;
-    ctx.beginPath(); ctx.arc(sx, sy, r, 0, Math.PI * 2); ctx.fill();
-    if (r > 2) {
-      ctx.strokeStyle = 'rgba(255,250,230,0.5)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(sx - 7, sy); ctx.lineTo(sx + 7, sy);
-      ctx.moveTo(sx, sy - 7); ctx.lineTo(sx, sy + 7);
-      ctx.stroke();
+    if (st.big) {
+      ctx.fillRect(st.x - 1.2, st.y - 1.2, 2.6, 2.6);
+      ctx.fillRect(st.x - 7, st.y - 0.5, 14, 1);
+      ctx.fillRect(st.x - 0.5, st.y - 7, 1, 14);
+    } else {
+      ctx.fillRect(st.x, st.y, 1.6, 1.6);
     }
   }
-  // ringed planet, big and serene, top left
-  const px = 196, py = 138, pr = 74;
-  const pg = ctx.createRadialGradient(px - 26, py - 28, 10, px, py, pr);
-  pg.addColorStop(0, '#ffe3b0'); pg.addColorStop(0.55, '#e8a75c'); pg.addColorStop(1, '#9a5a34');
-  ctx.fillStyle = pg;
-  ctx.beginPath(); ctx.arc(px, py, pr, 0, Math.PI * 2); ctx.fill();
-  ctx.save();
-  ctx.beginPath(); ctx.arc(px, py, pr, 0, Math.PI * 2); ctx.clip();
-  ctx.fillStyle = 'rgba(160,90,50,0.5)';
-  for (const [yy, hh] of [[-38, 13], [-12, 17], [16, 12], [40, 15]]) {
-    ctx.fillRect(px - pr, py + yy, pr * 2, hh);
-  }
-  ctx.fillStyle = 'rgba(255,240,210,0.55)';
-  ctx.beginPath(); ctx.ellipse(px + 26, py + 8, 24, 11, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.restore();
-  ctx.strokeStyle = 'rgba(255,226,170,0.85)';
-  ctx.lineWidth = 9;
-  ctx.beginPath(); ctx.ellipse(px, py + 8, pr * 1.72, pr * 0.42, -0.16, 0.12, Math.PI - 0.12); ctx.stroke();
-  ctx.strokeStyle = 'rgba(255,210,140,0.55)';
-  ctx.lineWidth = 5;
-  ctx.beginPath(); ctx.ellipse(px, py + 8, pr * 1.95, pr * 0.5, -0.16, Math.PI + 0.12, Math.PI * 2 - 0.12); ctx.stroke();
-  // teal marble planet, right
-  const qx = 1096, qy = 104, qr = 46;
-  const qg = ctx.createRadialGradient(qx - 16, qy - 18, 6, qx, qy, qr);
-  qg.addColorStop(0, '#b8f4e8'); qg.addColorStop(0.55, '#3fa8a0'); qg.addColorStop(1, '#175a66');
-  ctx.fillStyle = qg;
-  ctx.beginPath(); ctx.arc(qx, qy, qr, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = 'rgba(120,220,150,0.75)';
-  ctx.beginPath(); ctx.ellipse(qx - 12, qy - 8, 19, 12, 0.5, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(qx + 16, qy + 16, 14, 9, -0.4, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = 'rgba(255,255,255,0.8)';
-  ctx.beginPath(); ctx.ellipse(qx, qy - qr + 7, 20, 7, 0, 0, Math.PI * 2); ctx.fill();
-  // small red planet + crescent moon
-  const rx = 892, ry = 196;
-  const rg = ctx.createRadialGradient(rx - 8, ry - 9, 4, rx, ry, 27);
-  rg.addColorStop(0, '#ffb08a'); rg.addColorStop(1, '#a03c28');
-  ctx.fillStyle = rg;
-  ctx.beginPath(); ctx.arc(rx, ry, 27, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = 'rgba(120,44,30,0.7)';
-  ctx.beginPath(); ctx.arc(rx - 8, ry + 6, 6, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.arc(rx + 11, ry - 9, 4.4, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = '#f4ecd8';
-  ctx.beginPath(); ctx.arc(430, 84, 21, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = 'rgba(8,10,30,0.96)';
-  ctx.beginPath(); ctx.arc(442, 76, 18, 0, Math.PI * 2); ctx.fill();
   // a shooting star now and then
   const shoot = (t * 0.14) % 1;
   if (shoot < 0.16) {
@@ -897,7 +1010,7 @@ function step(rawDt) {
   // Chain explosions queued by a dying boss.
   for (const c of S.chain) {
     c.t -= rawDt;
-    if (c.t <= 0 && !c.done) { c.done = true; burst(c.x, c.y, c.color); tone(120, 0.4, 'sawtooth', 0.14, -60); S.shake = Math.max(S.shake, 0.35); }
+    if (c.t <= 0 && !c.done) { c.done = true; burst(c.x, c.y, c.color); boom(0.2); S.shake = Math.max(S.shake, 0.35); }
   }
   S.chain = S.chain.filter(c => !c.done);
   if (S.boss && S.boss.dying > 0) S.boss.dying = Math.max(0, S.boss.dying - rawDt);
@@ -979,7 +1092,12 @@ function step(rawDt) {
     }
   }
   // BOOST: hold Shift to burn the nitro — FOV kicks, wind screams.
-  S.boosting = (keys.has('ShiftLeft') || keys.has('ShiftRight') || S.touchBoost) && S.boost > 0.02;
+  // Until the player takes over, the autopilot demos the nitro (FOV kick, wind
+  // lines, flame) for a couple of seconds: the hook in the first ten seconds.
+  const demoBoost = !S.inputSeen && S.legTime > 2.4 && S.legTime < 5.2 && S.boost > 0.3;
+  const wasBoosting = S.boosting;
+  S.boosting = (keys.has('ShiftLeft') || keys.has('ShiftRight') || S.touchBoost || demoBoost) && S.boost > 0.02;
+  if (S.boosting && !wasBoosting) whoosh(0.8, 300, 4200, 0.16);
   if (S.boosting) S.boost = Math.max(0, S.boost - dt * 0.34);
   else S.boost = Math.min(1, S.boost + dt * 0.045);
   S.fov = lerp(S.fov, S.boosting ? 1 : 0, 1 - Math.exp(-dt * 5));
@@ -1151,7 +1269,7 @@ function step(rawDt) {
       popup(p.x, p.y - 44, `★ +${pts}`, '#ffe66d');
       burst(p.x, p.y, '#ffe66d');
       tone(1568, 0.16, 'sine', 0.1);
-      setTimeout(() => tone(2093, 0.2, 'sine', 0.08), 55);
+      tone(2093, 0.2, 'sine', 0.08, 0, 0.055);
       if (S.stats.stars % 10 === 0) announce(`${S.stats.stars} STARS!`, 'the isles sparkle for you', '#ffe66d');
     }
   }
@@ -1172,7 +1290,7 @@ function step(rawDt) {
         st.col);
       burst(planeScreenX(), planeScreenY() - 60, st.col);
       tone(659, 0.2, 'triangle', 0.14);
-      setTimeout(() => tone(988, 0.28, 'triangle', 0.13), 90);
+      tone(988, 0.28, 'triangle', 0.13, 0, 0.090);
     }
   }
   // Gulls scatter as she passes; a brush is only a fright, no damage.
@@ -1247,7 +1365,7 @@ function step(rawDt) {
           cheerBurst(big ? 8 : 2);
           announce(big ? '🛸 MOTHERSHIP DOWN!' : foe === S.rival ? `⚔ ${foe.name} BEATEN!` : '🛸 SAUCER DOWN!',
             big ? 'Captain Zarg flees — the mail is ours!' : `+${pts} · mail recovered`, '#5fe8c8');
-          tone(98, 0.8, 'sawtooth', 0.2, -50);
+          boom(big ? 0.34 : 0.2);
           if (big) S.shake = Math.max(S.shake, 0.8);
         } else {
           popup(p.x, p.y - 70, `HIT! HP ${foe.hp}`, '#ffb0c8');
@@ -1271,6 +1389,9 @@ function step(rawDt) {
     // Boss phases: 1 stately, 2 faster + spread, 3 desperate barrage.
     // Fair throughout: plasma is slow and telegraphed, weak points glow.
     if (foe === S.boss) {
+      // Sway is real now: what you see is what your tracers collide with.
+      foe.x = Math.sin(S.time * 0.5) * (70 + 30 * (foe.phase || 1));
+      foe.alt = 500 + Math.sin(S.time * 0.8) * 28;
       const f = foe.hp / foe.maxHp;
       const phase = f > 0.66 ? 1 : f > 0.33 ? 2 : 3;
       if (phase !== foe.phase) {
@@ -1280,7 +1401,9 @@ function step(rawDt) {
         S.hitStop = Math.max(S.hitStop, 0.08);
       }
     }
+    const prevFire = foe.fireT;
     foe.fireT -= dt;
+    if (foe === S.boss && dz > 240 && dz < 2300 && prevFire > 0.5 && foe.fireT <= 0.5) tone(300, 0.45, 'sawtooth', 0.05, 520);
     if (dz > 240 && dz < 2300 && foe.fireT <= 0) {
       foe.fireT = (foe === S.boss ? [1.5, 1.1, 0.8][foe.phase - 1] : 1.7) + Math.random() * 1.3;
       const spread = foe === S.boss ? foe.phase : 1;
@@ -1331,8 +1454,8 @@ function step(rawDt) {
       }
       S.shake = Math.max(S.shake, 0.35);
       // Thunder: a low rolling rumble a breath after the flash.
-      setTimeout(() => tone(58, 1.1, 'sawtooth', 0.16, -26), 260);
-      setTimeout(() => tone(44, 1.4, 'triangle', 0.14, -14), 420);
+      tone(58, 1.1, 'sawtooth', 0.16, -26, 0.260);
+      tone(44, 1.4, 'triangle', 0.14, -14, 0.420);
     }
   }
   S.lightning = Math.max(0, S.lightning - dt * 3.2);
@@ -1443,20 +1566,29 @@ function step(rawDt) {
   // Dynamic music: a driving bass always, arpeggio joins at combo 3,
   // hats and lead at 5, everything hotter while boosting.
   if (AC && !S.muted) {
-    const bpm = S.boosting ? 152 : 132;
+    const fight = S.boss && S.boss.announced && !S.boss.dead;
+    const bpm = (S.boosting ? 152 : 132) + (fight ? 10 + 6 * ((S.boss.phase || 1) - 1) : 0);
     const stepDur = 60 / bpm / 2;
-    if (S.time >= S.nextNote) {
-      S.nextNote = S.time + stepDur;
-      const s = S.musicStep++;
-      const bassLine = [110, 110, 130.8, 110, 98, 98, 146.8, 164.8];
-      if (s % 2 === 0) tone(bassLine[(s / 2) % 8], stepDur * 1.7, 'triangle', 0.11);
+    // Lookahead scheduler: notes land on the audio clock, not on frame edges.
+    if (!(S.musicT > AC.currentTime - 0.4)) S.musicT = AC.currentTime + 0.05;
+    while (S.musicT < AC.currentTime + 0.14) {
+      const w = Math.max(0, S.musicT - AC.currentTime);
+      S.musicT += stepDur;
+      const st = S.musicStep++;
+      const bassLine = fight ? [98, 98, 116.5, 98, 87.3, 87.3, 130.8, 116.5] : [110, 110, 130.8, 110, 98, 98, 146.8, 164.8];
+      if (st % 2 === 0) tone(bassLine[(st / 2) % 8], stepDur * 1.7, fight ? 'sawtooth' : 'triangle', fight ? 0.07 : 0.11, 0, w);
+      if (fight) {
+        if (st % 4 === 0) tone(60, 0.16, 'sine', 0.2, -28, w);              // kick
+        if (st % 2 === 1) tone(7000, 0.03, 'square', 0.012, 0, w);           // hat
+        if (st % 8 === 0) tone(233, stepDur * 3, 'square', 0.03, 0, w);      // brass-ish stab
+      }
       if (S.combo >= 3) {
         const arp = [440, 523.3, 659.3, 880, 659.3, 523.3];
-        tone(arp[s % arp.length], stepDur * 0.9, 'sine', 0.05);
+        tone(arp[st % arp.length], stepDur * 0.9, 'sine', 0.05, 0, w);
       }
-      if (S.combo >= 5 && s % 2 === 1) tone(6000, 0.03, 'square', 0.012);
-      if (S.combo >= 7 && s % 8 === 6) tone(1046.5, stepDur * 2.4, 'sine', 0.07);
-      if (S.boosting && s % 4 === 0) tone(220, stepDur, 'sawtooth', 0.035);
+      if (S.combo >= 5 && st % 2 === 1) tone(6000, 0.03, 'square', 0.012, 0, w);
+      if (S.combo >= 7 && st % 8 === 6) tone(1046.5, stepDur * 2.4, 'sine', 0.07, 0, w);
+      if (S.boosting && st % 4 === 0) tone(220, stepDur, 'sawtooth', 0.035, 0, w);
     }
   }
   if (windGain && !S.muted) {
@@ -1519,8 +1651,8 @@ function land() {
   banner(gentle ? 'GREASED IT ON!' : 'DOWN SAFE',
     `Landing ${grade10.toFixed(1)}/10 · bonus +${pts}${timeNote} — SPACE to continue`);
   tone(523, 0.3, 'sine', 0.16);
-  setTimeout(() => tone(659, 0.3, 'sine', 0.14), 110);
-  setTimeout(() => tone(784, 0.5, 'sine', 0.16), 220);
+  tone(659, 0.3, 'sine', 0.14, 0, 0.110);
+  tone(784, 0.5, 'sine', 0.16, 0, 0.220);
   // Dust and chaff billow out from the wheels.
   for (let i = 0; i < 22; i++) {
     S.leaves.push({
@@ -1844,7 +1976,45 @@ function hazeGradient(ctx, pal) {
 
 // Signature sky per leg: aurora over the snow pass, sodium glow over the
 // city, sky-tinted horizon haze everywhere (fog follows the palette).
+// Thunderheads for the storm leg: one cached 1600px strip of towering,
+// dark-bellied cloud, scrolled with parallax, plus a grade over the whole world.
+let stormClouds = null;
+function buildStormClouds() {
+  const c = document.createElement('canvas');
+  c.width = 1600; c.height = 330;
+  const g = c.getContext('2d');
+  for (let layer = 0; layer < 3; layer++) {
+    for (let i = 0; i < 16; i++) {
+      const x = hash(i * 11 + layer * 5) * 1600, y = 20 + layer * 52 + hash(i * 7 + layer) * 70;
+      const r = 120 + hash(i * 3 + layer * 9) * 170;
+      for (const wrap of [0, -1600, 1600]) {
+        const gr = g.createRadialGradient(x + wrap, y, r * 0.1, x + wrap, y + r * 0.15, r);
+        gr.addColorStop(0, `rgba(${34 + layer * 14},${40 + layer * 14},${60 + layer * 14},0.96)`);
+        gr.addColorStop(0.65, `rgba(${46 + layer * 12},${54 + layer * 12},${78 + layer * 12},0.7)`);
+        gr.addColorStop(1, 'rgba(60,70,96,0)');
+        g.fillStyle = gr;
+        g.beginPath(); g.ellipse(x + wrap, y, r * 1.5, r * 0.62, 0, 0, Math.PI * 2); g.fill();
+      }
+    }
+  }
+  return c;
+}
+function drawStormSky(ctx) {
+  if (!stormClouds) stormClouds = buildStormClouds();
+  const off = (((-S.camX * 0.9 - S.time * 6) % 1600) + 1600) % 1600;
+  ctx.drawImage(stormClouds, off - 1600, -30);
+  ctx.drawImage(stormClouds, off, -30);
+}
+function drawStormGrade(ctx) {
+  const v = ctx.createLinearGradient(0, 0, 0, VIEW.h);
+  v.addColorStop(0, 'rgba(16,22,44,0.5)');
+  v.addColorStop(0.45, 'rgba(24,32,58,0.36)');
+  v.addColorStop(1, 'rgba(18,26,48,0.28)');
+  ctx.fillStyle = v; ctx.fillRect(-40, -40, VIEW.w + 80, VIEW.h + 80);
+}
+
 function drawSignatureSky(ctx, pal, biome, dusk) {
+  if (S.mode !== 'menu' && LEGS[S.leg].storm) drawStormSky(ctx);
   if (biome === 'snow') {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
@@ -1916,53 +2086,54 @@ function drawCloudDeck(ctx) {
 
 // Title over live gameplay: she is already flying at sunrise; the title
 // and route (clickable leg select) fade away in the first seconds.
+// Leg-select chips live in one slim row under the title (never over the plane).
+const CHIP = { y: 262, w: 150, gap: 8, h: 30 };
+function chipX(i) { return VIEW.w / 2 - (LEGS.length * CHIP.w + (LEGS.length - 1) * CHIP.gap) / 2 + i * (CHIP.w + CHIP.gap); }
 function drawTitleOverlay(ctx) {
   if (S.titleT <= 0) return;
   const a = clamp(S.titleT / 1.1, 0, 1);
   ctx.save();
   ctx.globalAlpha = a;
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffd98a';
-  ctx.font = '900 62px "Trebuchet MS", Verdana, sans-serif';
-  
-  ctx.fillText('EMBER ISLES', VIEW.w / 2, 152);
-  ctx.font = '900 38px "Trebuchet MS", Verdana, sans-serif';
-  ctx.fillStyle = '#f6ecd8';
-  ctx.fillText('✉  POST RUN  ✉', VIEW.w / 2, 200);
-  
-  ctx.font = '700 19px "Trebuchet MS", Verdana, sans-serif';
-  ctx.fillStyle = 'rgba(246,236,216,0.95)';
-  ctx.fillText('You are already flying — grab the controls!  Keys 1–6 jump to any leg.', VIEW.w / 2, 234);
-  const routeY = 522;
-  const stopX = [190, 370, 550, 730, 910, 1090];
-  ctx.fillStyle = 'rgba(10,16,30,0.55)';
-  ctx.beginPath(); ctx.roundRect(96, routeY - 34, VIEW.w - 192, 78, 16); ctx.fill();
-  ctx.strokeStyle = 'rgba(255,217,138,0.8)';
-  ctx.lineWidth = 2.2;
-  ctx.setLineDash([7, 7]);
-  ctx.beginPath();
-  ctx.moveTo(stopX[0], routeY);
-  for (let i = 1; i < stopX.length; i++) {
-    ctx.quadraticCurveTo((stopX[i - 1] + stopX[i]) / 2, routeY + (i % 2 ? -18 : 16), stopX[i], routeY);
-  }
-  ctx.stroke();
-  ctx.setLineDash([]);
+  // Soft dark scrim so cream type reads on any sky.
+  const sc = ctx.createLinearGradient(0, 96, 0, 300);
+  sc.addColorStop(0, 'rgba(8,14,30,0)'); sc.addColorStop(0.35, 'rgba(8,14,30,0.5)');
+  sc.addColorStop(0.8, 'rgba(8,14,30,0.4)'); sc.addColorStop(1, 'rgba(8,14,30,0)');
+  ctx.fillStyle = sc; ctx.fillRect(0, 96, VIEW.w, 204);
+  ctx.textAlign = 'center'; ctx.lineJoin = 'round';
+  ctx.font = '900 66px "Trebuchet MS", Verdana, sans-serif';
+  ctx.lineWidth = 12; ctx.strokeStyle = 'rgba(14,20,36,0.9)';
+  ctx.strokeText('EMBER ISLES', VIEW.w / 2, 158);
+  const tg = ctx.createLinearGradient(0, 112, 0, 164);
+  tg.addColorStop(0, '#fff0b8'); tg.addColorStop(0.6, '#ffb84d'); tg.addColorStop(1, '#e8691e');
+  ctx.fillStyle = tg; ctx.fillText('EMBER ISLES', VIEW.w / 2, 158);
+  ctx.font = '900 34px "Trebuchet MS", Verdana, sans-serif';
+  ctx.lineWidth = 8; ctx.strokeText('✉  POST RUN  ✉', VIEW.w / 2, 204);
+  ctx.fillStyle = '#f6ecd8'; ctx.fillText('✉  POST RUN  ✉', VIEW.w / 2, 204);
+  ctx.font = '800 18px "Trebuchet MS", Verdana, sans-serif';
+  ctx.lineWidth = 6;
+  const sub = 'You are already flying — grab the controls!   Keys 1–6 or tap a leg to jump';
+  ctx.strokeText(sub, VIEW.w / 2, 236); ctx.fillStyle = '#fff6df'; ctx.fillText(sub, VIEW.w / 2, 236);
   LEGS.forEach((leg, i) => {
-    ctx.fillStyle = i === S.leg ? '#5fe8c8' : '#ffb84d';
-    ctx.beginPath(); ctx.arc(stopX[i], routeY, 8, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#f6ecd8';
-    ctx.font = '800 13px "Trebuchet MS", Verdana, sans-serif';
-    ctx.fillText(`${i + 1} · ${leg.name.split('·')[1].trim()}`, stopX[i], routeY + 30);
+    const x = chipX(i), on = i === S.leg;
+    ctx.fillStyle = on ? 'rgba(95,232,200,0.92)' : 'rgba(12,20,38,0.74)';
+    ctx.beginPath(); ctx.roundRect(x, CHIP.y, CHIP.w, CHIP.h, 15); ctx.fill();
+    ctx.strokeStyle = on ? '#d9fff4' : 'rgba(255,184,77,0.85)'; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.roundRect(x, CHIP.y, CHIP.w, CHIP.h, 15); ctx.stroke();
+    ctx.fillStyle = on ? '#0c2a26' : '#f6ecd8';
+    ctx.font = '800 12.5px "Trebuchet MS", Verdana, sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`${i + 1} · ${leg.name.split('·')[1].trim()}`, x + CHIP.w / 2, CHIP.y + CHIP.h / 2 + 1);
+    ctx.textBaseline = 'alphabetic';
   });
   ctx.restore();
 }
 
 // At most two control prompts, fading, in the opening seconds only.
 function drawPrompts(ctx) {
-  if (S.mode !== 'fly' || S.promptT > 9) return;
+  if (S.mode !== 'fly' || S.promptT > 13) return;
   const prompts = [
-    [0.4, 4.2, '← → bank · ↑ ↓ climb · or drag / move the mouse'],
-    [4.6, 8.6, 'SHIFT boost · SPACE fire · C cockpit · T restart'],
+    [4.5, 8.5, '← → bank · ↑ ↓ climb · or drag / move the mouse'],
+    [8.9, 12.9, 'SHIFT boost · SPACE fire · C cockpit · T restart'],
   ];
   ctx.save();
   ctx.textAlign = 'center';
@@ -1973,9 +2144,9 @@ function drawPrompts(ctx) {
     ctx.font = '800 21px "Trebuchet MS", Verdana, sans-serif';
     const w = ctx.measureText(text).width + 44;
     ctx.fillStyle = 'rgba(10,16,30,0.62)';
-    ctx.beginPath(); ctx.roundRect(VIEW.w / 2 - w / 2, 566, w, 42, 12); ctx.fill();
+    ctx.beginPath(); ctx.roundRect(VIEW.w / 2 - w / 2, 238, w, 42, 12); ctx.fill();
     ctx.fillStyle = '#f6ecd8';
-    ctx.fillText(text, VIEW.w / 2, 594);
+    ctx.fillText(text, VIEW.w / 2, 266);
   }
   ctx.restore();
 }
@@ -2039,6 +2210,8 @@ function render() {
   const runwayZ = (S.legLength || 9000) - 1500 - S.dist;
   if (S.mode !== 'menu' && runwayZ > -1000) drawRunway(ctx, pal, cam, Math.max(40, runwayZ));
   drawScenery(ctx, pal, cam, S.dist, dusk, biome);
+  if (LEGS[S.leg].space && S.mode !== 'menu') drawSpaceGround(ctx, S.spaceF, S.dist);
+  if (S.mode !== 'menu' && LEGS[S.leg].storm) drawStormGrade(ctx);
   // Storm light: the whole sky whites out for a blink, bolt drawn jagged.
   if (S.lightning > 0) {
     ctx.fillStyle = `rgba(235,242,255,${(S.lightning * 0.42).toFixed(3)})`;
@@ -2230,8 +2403,8 @@ function render() {
     ctx.drawImage(edgeOverlay(S.gForce > 0 ? '10,10,18' : '120,20,10'), 0, 0);
     ctx.restore();
   }
-  // Vignette to seat the instruments (cached overlay, skipped on low end).
-  if (S.quality >= 1) ctx.drawImage(edgeOverlay('8,12,24'), 0, 0);
+  // Vignette to seat the instruments.
+  drawVignette(ctx);
 
   drawAnnouncer(ctx, S.announcer);
   if (S.mode === 'menu') {
@@ -2293,8 +2466,9 @@ function render() {
     ctx.fillStyle = boostGradient(ctx, bx, bw);
     if (S.boost > 0.01) { ctx.beginPath(); ctx.roundRect(bx, by, bw * S.boost, 9, 5); ctx.fill(); }
   }
-  if ((S.mode === 'fly' || S.mode === 'landed') && S.titleT <= 0 && S.view !== 'cockpit') {
-    drawMinimap(ctx, {
+  if ((S.mode === 'fly' || S.mode === 'landed') && S.titleT <= 0) {
+    if (S.boss && S.boss.announced && !S.boss.dead) drawBossBar(ctx, S.boss);
+    else if (S.view !== 'cockpit') drawMinimap(ctx, {
       dist: S.dist, legLength: S.legLength || 1, rings: S.rings,
       stars: S.stars, time: S.time,
     });
@@ -2307,10 +2481,10 @@ function render() {
     const statusText = bits.join('   ');
     const statusW = ctx.measureText(statusText).width + 28;
     ctx.fillStyle = 'rgba(16,24,40,0.58)';
-    ctx.beginPath(); ctx.roundRect(14, 114, statusW, 28, 9); ctx.fill();
+    ctx.beginPath(); ctx.roundRect(16, 140, statusW, 28, 9); ctx.fill();
     ctx.fillStyle = '#ffe66d';
     ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    ctx.fillText(statusText, 28, 129);
+    ctx.fillText(statusText, 30, 155);
     ctx.textBaseline = 'alphabetic';
   }
   if (S.view !== 'cockpit' || S.mode === 'crashed') drawMissionCard(ctx, {
@@ -2333,7 +2507,8 @@ function render() {
       nextRing,
     });
   }
-  if (S.bannerT > 0) drawBanner(ctx, S.banner, S.bannerSub, Math.min(1, S.bannerT));
+  // Banner and announcer never stack: the shout wins, the banner returns after it.
+  if (S.bannerT > 0 && !S.announcer) drawBanner(ctx, S.banner, S.bannerSub, Math.min(1, S.bannerT));
   if (S.paused) drawBanner(ctx, 'PAUSED', 'Press P to keep flying', 1);
   if (S.mode === 'landed' && S.bannerT <= 0) {
     drawBanner(ctx, 'DOWN SAFE', 'Press SPACE for the next leg', 1);
@@ -2430,14 +2605,13 @@ function applyStateParam() {
     S.ringIdx = 6;
     for (let i = 0; i < 6; i++) S.rings[i].done = true;
     S.rings[6].z = S.dist + 980; S.rings[6].x = 0; S.rings[6].alt = 330;
-    if (S.boss) { S.boss.z = S.dist + 2400; S.boss.alt = 470; S.boss.announced = true; S.boss.hp = 20; }
+    if (S.boss) { S.boss.z = S.dist + 1250; S.boss.alt = 500; S.boss.announced = true; S.boss.hp = 20; S.boss.fireT = 9; }
     S.ufos[0].z = S.dist + 950; S.ufos[0].x = -430; S.ufos[0].alt = 400;
     S.ufos[1].z = S.dist + 1500; S.ufos[1].x = 480; S.ufos[1].alt = 300;
     S.stars.forEach((st, i) => { if (i < 9) { st.z = S.dist + 380 + i * 150; st.x = Math.sin(i * 0.9) * 190; st.alt = 330 + Math.cos(i * 0.9) * 70; } });
     S.shield = 12; S.magnet = 9;
     S.stats.stars = 23; S.stats.ufos = 5;
-    S.announcer = { text: '🛸 THE MOTHERSHIP!', sub: '"Zarg takes ALL the stamps!" — SPACE to fire!', color: '#ff8fb0', t: 0.35 };
-    cheerBurst(3);
+    cheerBurst(1);
     S.parLeft = 96;
     S.spaceF = 1; S.spaceCard = true;
     S.bannerT = 0;
@@ -2466,13 +2640,17 @@ function applyStateParam() {
     S.bannerT = 0;
   }
 }
-// devicePixelRatio scaling: crisp on retina, capped at 2 for 60fps.
+// devicePixelRatio scaling: crisp on retina. Quality 2 = full DPR (cap 2) with
+// bloom; 1 = DPR cap 1.25, bloom kept; 0 = DPR 1, bloom off. ?quality=N pins it.
 function fitCanvas() {
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const cap = S.quality >= 2 ? 2 : S.quality === 1 ? 1.25 : 1;
+  const dpr = Math.min(cap, window.devicePixelRatio || 1);
   canvas.width = Math.round(VIEW.w * dpr);
   canvas.height = Math.round(VIEW.h * dpr);
   canvas.dataset.dpr = String(dpr);
 }
+const qualityPinned = params.has('quality');
+if (qualityPinned) S.quality = clamp(Number(params.get('quality')) || 0, 0, 2);
 fitCanvas();
 addEventListener('resize', fitCanvas);
 
@@ -2494,19 +2672,24 @@ if (params.get('state')) { S.titleT = 0; S.promptT = 99; S.inputSeen = true; }
 let last = performance.now();
 let accumulator = 0;
 const frameTimes = [];
+const bootAt = performance.now();
+let slowWin = 0, fastWin = 0;
 function adaptQuality(dtMs) {
+  // Ignore startup jank (JIT, font load) and tab-switch spikes; step down only
+  // after two consecutive slow windows, and back up only after three fast ones.
+  if (qualityPinned || performance.now() - bootAt < 5000 || S.paused) { frameTimes.length = 0; return; }
   frameTimes.push(dtMs);
-  if (frameTimes.length < 110) return;
+  if (frameTimes.length < 150) return;
   const sorted = [...frameTimes].sort((a, b) => a - b);
   const p95 = sorted[Math.floor(sorted.length * 0.95)];
   frameTimes.length = 0;
-  if (p95 > 24 && S.quality > 0) {
-    S.quality--;
-    if (S.quality === 0) { canvas.dataset.dpr = '1'; canvas.width = VIEW.w; canvas.height = VIEW.h; }
-  } else if (p95 < 12.5 && S.quality < 2) {
-    S.quality++;
-    if (S.quality === 1) fitCanvas();
-  }
+  if (p95 > 30 && S.quality > 0) {
+    fastWin = 0;
+    if (++slowWin >= 2) { slowWin = 0; S.quality--; fitCanvas(); }
+  } else if (p95 < 13 && S.quality < 2) {
+    slowWin = 0;
+    if (++fastWin >= 3) { fastWin = 0; S.quality++; fitCanvas(); }
+  } else { slowWin = 0; fastWin = 0; }
 }
 function frame(now) {
   const rawMs = now - last;

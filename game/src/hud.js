@@ -115,23 +115,27 @@ export function drawTape(ctx, side, value, unit, title, step, color) {
 }
 
 export function drawMissionCard(ctx, mission, score, combo) {
-  const x = 14, y = 12, w = 308, h = 96;
+  const x = 16, y = 14, w = 340, h = 118;
   panel(ctx, x, y, w, h);
-  label(ctx, mission.title, x + 14, y + 24, 18, INK, 'left');
-  label(ctx, mission.detail, x + 14, y + 48, 13, 'rgba(244,236,217,0.85)', 'left', 600);
+  label(ctx, '✉  EMBER ISLES POST RUN', x + 16, y + 22, 14, AMBER, 'left');
+  // Fit long titles to the card instead of spilling past its edge.
+  ctx.save(); ctx.font = '800 19px "Trebuchet MS", Verdana, sans-serif';
+  const tw = ctx.measureText(mission.title).width; ctx.restore();
+  label(ctx, mission.title, x + 16, y + 48, tw > w - 32 ? Math.floor(19 * (w - 32) / tw) : 19, INK, 'left');
+  label(ctx, mission.detail, x + 16, y + 72, 13.5, 'rgba(244,236,217,0.85)', 'left', 600);
   // Progress pips for the rings of this leg.
   for (let i = 0; i < mission.total; i++) {
-    const px = x + 20 + i * 24;
+    const px = x + 22 + i * 26;
     ctx.strokeStyle = i < mission.done ? TEAL : 'rgba(244,236,217,0.45)';
     ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.arc(px, y + 76, 7.5, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(px, y + 98, 8, 0, Math.PI * 2); ctx.stroke();
     if (i < mission.done) {
       ctx.fillStyle = TEAL;
-      ctx.beginPath(); ctx.arc(px, y + 76, 3.2, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(px, y + 98, 3.4, 0, Math.PI * 2); ctx.fill();
     }
   }
-  label(ctx, `SCORE ${score}`, x + w - 14, y + 74, 16, INK, 'right');
-  if (combo > 1) label(ctx, `COMBO ×${combo}`, x + w - 14, y + 48, 14, AMBER, 'right');
+  label(ctx, `SCORE ${score}`, x + w - 14, y + 92, 16, INK, 'right');
+  if (combo > 1) label(ctx, `COMBO ×${combo}`, x + w - 14, y + 22, 15, combo >= 7 ? '#6fd8ff' : AMBER, 'right');
 }
 
 export function drawClock(ctx, dusk, legName) {
@@ -270,9 +274,9 @@ export function drawBanner(ctx, text, sub, alpha) {
   if (alpha <= 0) return;
   ctx.save();
   ctx.globalAlpha = clamp(alpha, 0, 1);
-  const w = 520, x = VIEW.w / 2 - w / 2, y = 216;
-  panel(ctx, x, y, w, sub ? 78 : 54, 16);
-  label(ctx, text, VIEW.w / 2, y + 28, 25, AMBER);
-  if (sub) label(ctx, sub, VIEW.w / 2, y + 56, 15, INK, 'center', 600);
+  const w = 560, x = VIEW.w / 2 - w / 2, y = 240;
+  panel(ctx, x, y, w, sub ? 86 : 58, 16);
+  label(ctx, text, VIEW.w / 2, y + 30, 27, AMBER);
+  if (sub) label(ctx, sub, VIEW.w / 2, y + 62, 15.5, INK, 'center', 600);
   ctx.restore();
 }

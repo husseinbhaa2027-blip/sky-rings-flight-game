@@ -493,7 +493,7 @@ export function drawAnnouncer(ctx, a) {
   const alpha = t > 1.15 ? clamp(1 - (t - 1.15) / 0.45, 0, 1) : 1;
   ctx.save();
   ctx.globalAlpha = alpha;
-  ctx.translate(VIEW.w / 2, 258);
+  ctx.translate(VIEW.w / 2, 306);
   ctx.rotate(-0.03);
   ctx.scale(scale, scale);
   ctx.font = '900 52px "Trebuchet MS", Verdana, sans-serif';

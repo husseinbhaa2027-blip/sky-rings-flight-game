@@ -26,8 +26,9 @@ of 10, crowd cheering and fireworks at the home field, a whale and
 dolphins in the sea, seagulls over the harbour, planets overhead. Arrow
 keys/WASD or mouse to steer, E/Q throttle, SPACE fire, C cockpit, F photo,
 P pause, M mute.
-Synthesized WebAudio engine, wind, thunder and music, zero external
-assets, no network.
+Synthesized WebAudio engine, wind, thunder, boost whoosh, explosions and
+music (sample-accurate scheduling, with a driving boss layer), zero external
+assets, no network. `?quality=0|1|2` pins render quality for capture.
 
 Source layout: `game/index.html` plus `game/src/world.js` (terrain),
 `game/src/plane.js` (the aircraft), `game/src/hud.js` (instruments),
