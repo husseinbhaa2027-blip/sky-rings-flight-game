@@ -423,10 +423,21 @@ export function drawCrowd(ctx, t, excitement) {
   ctx.restore();
 }
 
+let routeStripCache = null;
+function routeStripGradient(ctx, x0, x1) {
+  if (routeStripCache) return routeStripCache;
+  const strip = ctx.createLinearGradient(x0, 0, x1, 0);
+  strip.addColorStop(0, 'rgba(52,120,178,0.75)');
+  strip.addColorStop(0.5, 'rgba(106,176,84,0.75)');
+  strip.addColorStop(1, 'rgba(248,150,90,0.8)');
+  routeStripCache = strip;
+  return strip;
+}
+
 // Minimap: the whole leg as a chart strip — rings, stars, gate, runway,
 // and her little plane crawling along it.
 export function drawMinimap(ctx, s) {
-  const w = 372, h = 64, x = VIEW.w / 2 - w / 2, y = 164;
+  const w = 260, h = 46, x = VIEW.w - 274, y = 82;
   ctx.save();
   ctx.fillStyle = 'rgba(13,22,38,0.78)';
   ctx.beginPath(); ctx.roundRect(x, y, w, h, 12); ctx.fill();
@@ -436,35 +447,32 @@ export function drawMinimap(ctx, s) {
   ctx.fillStyle = 'rgba(246,236,216,0.85)';
   ctx.font = '900 11px "Trebuchet MS", Verdana, sans-serif';
   ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-  ctx.fillText('🗺 ROUTE', x + 12, y + 14);
-  const x0 = x + 18, x1 = x + w - 18, midY = y + 40;
+  ctx.fillText('🗺 ROUTE', x + 10, y + 11);
+  const x0 = x + 14, x1 = x + w - 14, midY = y + 30;
   const toX = z => x0 + clamp(z / Math.max(1, s.legLength), 0, 1) * (x1 - x0);
   // sea-to-land strip
-  const strip = ctx.createLinearGradient(x0, 0, x1, 0);
-  strip.addColorStop(0, 'rgba(52,120,178,0.75)');
-  strip.addColorStop(0.5, 'rgba(106,176,84,0.75)');
-  strip.addColorStop(1, 'rgba(248,150,90,0.8)');
+  const strip = routeStripGradient(ctx, x0, x1);
   ctx.fillStyle = strip;
   ctx.beginPath(); ctx.roundRect(x0, midY - 7, x1 - x0, 14, 7); ctx.fill();
   // stars collected trail
   for (const st of s.stars) {
     if (st.got) continue;
     ctx.fillStyle = 'rgba(255,220,110,0.95)';
-    ctx.beginPath(); ctx.arc(toX(st.z), midY - 12, 2.4, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(toX(st.z), midY - 10, 2.2, 0, Math.PI * 2); ctx.fill();
   }
   for (const r of s.rings) {
     const rx = toX(r.z);
     ctx.strokeStyle = r.done ? '#5fe8c8' : r.missed ? 'rgba(170,170,180,0.8)' : '#ffbe3c';
     ctx.lineWidth = r.gate ? 3 : 2;
-    ctx.beginPath(); ctx.arc(rx, midY, r.gate ? 9 : 6, 0, Math.PI * 2); ctx.stroke();
-    if (r.gate) drawStar(ctx, rx, midY - 16, 6, s.time * 0.8, 1);
+    ctx.beginPath(); ctx.arc(rx, midY, r.gate ? 7.5 : 5, 0, Math.PI * 2); ctx.stroke();
+    if (r.gate) drawStar(ctx, rx, midY - 13, 5, s.time * 0.8, 1);
   }
   // runway
   const rwX = toX(s.legLength - 1500);
   ctx.fillStyle = '#f6ecd8';
   ctx.fillRect(rwX - 2, midY - 10, 16, 4);
   ctx.font = '11px "Trebuchet MS", sans-serif';
-  ctx.fillText('🏁', rwX + 2, midY + 12);
+  ctx.fillText('🏁', rwX + 2, midY + 10);
   // her plane
   const px = toX(s.dist);
   ctx.save();
@@ -485,10 +493,10 @@ export function drawAnnouncer(ctx, a) {
   const alpha = t > 1.15 ? clamp(1 - (t - 1.15) / 0.45, 0, 1) : 1;
   ctx.save();
   ctx.globalAlpha = alpha;
-  ctx.translate(VIEW.w / 2, 252);
+  ctx.translate(VIEW.w / 2, 258);
   ctx.rotate(-0.03);
   ctx.scale(scale, scale);
-  ctx.font = '900 62px "Trebuchet MS", Verdana, sans-serif';
+  ctx.font = '900 52px "Trebuchet MS", Verdana, sans-serif';
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.lineWidth = 10;
   ctx.strokeStyle = 'rgba(14,20,36,0.88)';
@@ -500,11 +508,11 @@ export function drawAnnouncer(ctx, a) {
   ctx.fillStyle = g;
   ctx.fillText(a.text, 0, 0);
   if (a.sub) {
-    ctx.font = '800 21px "Trebuchet MS", Verdana, sans-serif';
+    ctx.font = '800 19px "Trebuchet MS", Verdana, sans-serif';
     ctx.lineWidth = 6;
-    ctx.strokeText(a.sub, 0, 48);
+    ctx.strokeText(a.sub, 0, 42);
     ctx.fillStyle = '#f6ecd8';
-    ctx.fillText(a.sub, 0, 48);
+    ctx.fillText(a.sub, 0, 42);
   }
   ctx.restore();
 }

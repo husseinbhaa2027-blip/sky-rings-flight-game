@@ -10,7 +10,16 @@ export function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 export function mixColor(c1, c2, t) {
   return [0, 1, 2].map(i => Math.round(lerp(c1[i], c2[i], t)));
 }
-export function css(c, a = 1) { return `rgba(${c[0]},${c[1]},${c[2]},${a})`; }
+const cssCache = new Map();
+export function css(c, a = 1) {
+  const key = (c[0] << 16) | (c[1] << 8) | c[2];
+  if (a === 1) {
+    let v = cssCache.get(key);
+    if (!v) { v = `rgb(${c[0]},${c[1]},${c[2]})`; cssCache.set(key, v); }
+    return v;
+  }
+  return `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+}
 
 // Deterministic pseudo-random from an integer seed, so the islands are the
 // same every sortie and screenshots are reproducible.
@@ -33,22 +42,53 @@ export function paletteAt(dusk) {
   return PALETTES[i].map((c, k) => mixColor(c, PALETTES[i + 1][k], f));
 }
 
+// Sky gradient strip + sun-glow sprite, cached per quantized dusk step:
+// the big translucent sky repaint becomes two blits.
+const skyCache = new Map();
+function skyStrip(pal, dusk) {
+  const key = Math.round(dusk * 24);
+  let spr = skyCache.get(key);
+  if (!spr) {
+    spr = document.createElement('canvas');
+    spr.width = 4; spr.height = VIEW.horizon + 24;
+    const g = spr.getContext('2d');
+    const grad = g.createLinearGradient(0, 0, 0, VIEW.horizon + 60);
+    grad.addColorStop(0, css(pal[0]));
+    grad.addColorStop(1, css(pal[1]));
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 4, VIEW.horizon + 24);
+    if (skyCache.size > 30) skyCache.clear();
+    skyCache.set(key, spr);
+  }
+  return spr;
+}
+const sunGlowCache = new Map();
+function sunGlow(pal, dusk) {
+  const key = Math.round(dusk * 24);
+  let spr = sunGlowCache.get(key);
+  if (!spr) {
+    spr = document.createElement('canvas');
+    spr.width = spr.height = 400;
+    const g = spr.getContext('2d');
+    const glow = g.createRadialGradient(200, 200, 8, 200, 200, 190);
+    glow.addColorStop(0, css(pal[6], 0.95));
+    glow.addColorStop(0.25, css(pal[6], 0.45));
+    glow.addColorStop(1, css(pal[6], 0));
+    g.fillStyle = glow;
+    g.fillRect(0, 0, 400, 400);
+    if (sunGlowCache.size > 30) sunGlowCache.clear();
+    sunGlowCache.set(key, spr);
+  }
+  return spr;
+}
+
 export function drawSky(ctx, pal, dusk, camX) {
-  const g = ctx.createLinearGradient(0, 0, 0, VIEW.horizon + 60);
-  g.addColorStop(0, css(pal[0]));
-  g.addColorStop(1, css(pal[1]));
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, VIEW.w, VIEW.horizon + 24);
+  ctx.drawImage(skyStrip(pal, dusk), 0, 0, VIEW.w, VIEW.horizon + 24);
 
   // Sun, sinking and reddening as dusk deepens.
   const sunX = 980 - camX * 30;
   const sunY = 96 + dusk * 168;
-  const glow = ctx.createRadialGradient(sunX, sunY, 8, sunX, sunY, 190);
-  glow.addColorStop(0, css(pal[6], 0.95));
-  glow.addColorStop(0.25, css(pal[6], 0.45));
-  glow.addColorStop(1, css(pal[6], 0));
-  ctx.fillStyle = glow;
-  ctx.fillRect(sunX - 200, sunY - 200, 400, 400);
+  ctx.drawImage(sunGlow(pal, dusk), sunX - 200, sunY - 200);
   ctx.fillStyle = css(pal[6]);
   ctx.beginPath(); ctx.arc(sunX, sunY, 34, 0, Math.PI * 2); ctx.fill();
 

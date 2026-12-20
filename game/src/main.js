@@ -615,6 +615,16 @@ function drawUfo(ctx, u, cam, big = false) {
   ctx.restore();
 }
 
+let bossGradCache = null;
+function bossBarGradient(ctx, x, w) {
+  if (!bossGradCache) {
+    bossGradCache = ctx.createLinearGradient(x, 0, x + w, 0);
+    bossGradCache.addColorStop(0, '#ff5c5c');
+    bossGradCache.addColorStop(1, '#ffb84d');
+  }
+  return bossGradCache;
+}
+
 function drawMothership(ctx, b, cam) {
   const z = b.z - S.dist;
   if (z < 30 || z > 5600 || (b.dead && !(b.dying > 0))) return;
@@ -701,20 +711,19 @@ function drawMothership(ctx, b, cam) {
   ctx.restore();
   // boss health bar
   if (b.announced && !b.dead) {
-    const w = 560, x = VIEW.w / 2 - w / 2, y = 560;
-    ctx.fillStyle = 'rgba(16,24,40,0.8)';
-    ctx.beginPath(); ctx.roundRect(x - 10, y - 30, w + 20, 52, 12); ctx.fill();
+    // Slim bar top-centre under the delivery chip — never over the plane.
+    const w = 440, x = VIEW.w / 2 - w / 2, y = 134;
+    ctx.fillStyle = 'rgba(16,24,40,0.66)';
+    ctx.beginPath(); ctx.roundRect(x - 10, y - 6, w + 20, 40, 11); ctx.fill();
     ctx.fillStyle = '#ffd98a';
-    ctx.font = '900 16px "Trebuchet MS", Verdana, sans-serif';
+    ctx.font = '900 13px "Trebuchet MS", Verdana, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(`🛸 ${b.name}`, VIEW.w / 2, y - 10);
+    ctx.fillText(`🛸 ${b.name}`, VIEW.w / 2, y + 8);
     ctx.fillStyle = 'rgba(255,255,255,0.16)';
-    ctx.beginPath(); ctx.roundRect(x, y, w, 14, 7); ctx.fill();
+    ctx.beginPath(); ctx.roundRect(x, y + 15, w, 10, 5); ctx.fill();
     const f = clamp(b.hp / b.maxHp, 0, 1);
-    const hg = ctx.createLinearGradient(x, 0, x + w, 0);
-    hg.addColorStop(0, '#ff5c5c'); hg.addColorStop(1, '#ffb84d');
-    ctx.fillStyle = hg;
-    if (f > 0.01) { ctx.beginPath(); ctx.roundRect(x, y, w * f, 14, 7); ctx.fill(); }
+    ctx.fillStyle = bossBarGradient(ctx, x, w);
+    if (f > 0.01) { ctx.beginPath(); ctx.roundRect(x, y + 15, w * f, 10, 5); ctx.fill(); }
   }
 }
 
@@ -778,16 +787,27 @@ function drawRival(ctx, r, cam) {
 }
 
 // Planets and a starfield for the ascent into space on the finale leg.
+let spaceLayerCache = null;
+function spaceLayer() {
+  if (spaceLayerCache) return spaceLayerCache;
+  const c = document.createElement('canvas');
+  c.width = VIEW.w; c.height = VIEW.h;
+  const g = c.getContext('2d');
+  const grad = g.createLinearGradient(0, 0, 0, VIEW.h);
+  grad.addColorStop(0, 'rgba(4,6,20,0.96)');
+  grad.addColorStop(0.62, 'rgba(10,14,40,0.88)');
+  grad.addColorStop(1, 'rgba(24,18,54,0.55)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, VIEW.w, VIEW.h);
+  spaceLayerCache = c;
+  return c;
+}
+
 function drawSpace(ctx, f, t) {
   if (f <= 0.01) return;
   ctx.save();
   ctx.globalAlpha = clamp(f, 0, 1);
-  const g = ctx.createLinearGradient(0, 0, 0, VIEW.h);
-  g.addColorStop(0, 'rgba(4,6,20,0.96)');
-  g.addColorStop(0.62, 'rgba(10,14,40,0.88)');
-  g.addColorStop(1, 'rgba(24,18,54,0.55)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, VIEW.w, VIEW.h);
+  ctx.drawImage(spaceLayer(), 0, 0);
   for (let i = 0; i < 220; i++) {
     const sx = hash(i * 17 + 5) * VIEW.w;
     const sy = hash(i * 29 + 9) * (VIEW.h - 90);
@@ -1795,6 +1815,33 @@ function drawEndCard(ctx, title, lines, grade = null) {
   ctx.fillText('PRESS SPACE TO FLY AGAIN', VIEW.w / 2, y + h - 42);
 }
 
+const sigGradCache = new Map();
+function cityGlowGradient(ctx, dusk) {
+  const key = 'city' + Math.round(dusk * 12);
+  let g = sigGradCache.get(key);
+  if (!g) {
+    g = ctx.createLinearGradient(0, VIEW.horizon - 110, 0, VIEW.horizon + 40);
+    g.addColorStop(0, 'rgba(255,170,80,0)');
+    g.addColorStop(1, `rgba(255,170,80,${0.1 + dusk * 0.16})`);
+    if (sigGradCache.size > 40) sigGradCache.clear();
+    sigGradCache.set(key, g);
+  }
+  return g;
+}
+function hazeGradient(ctx, pal) {
+  const key = 'haze' + pal[1].join(',') + ':' + fogNow();
+  let g = sigGradCache.get(key);
+  if (!g) {
+    g = ctx.createLinearGradient(0, VIEW.horizon - 46, 0, VIEW.horizon + 58);
+    g.addColorStop(0, `rgba(${pal[1][0]},${pal[1][1]},${pal[1][2]},0)`);
+    g.addColorStop(0.55, `rgba(${pal[1][0]},${pal[1][1]},${pal[1][2]},${(0.34 * fogNow()).toFixed(3)})`);
+    g.addColorStop(1, `rgba(${pal[1][0]},${pal[1][1]},${pal[1][2]},0)`);
+    if (sigGradCache.size > 40) sigGradCache.clear();
+    sigGradCache.set(key, g);
+  }
+  return g;
+}
+
 // Signature sky per leg: aurora over the snow pass, sodium glow over the
 // city, sky-tinted horizon haze everywhere (fog follows the palette).
 function drawSignatureSky(ctx, pal, biome, dusk) {
@@ -1820,20 +1867,33 @@ function drawSignatureSky(ctx, pal, biome, dusk) {
     }
     ctx.restore();
   }
-  if (biome === 'city') {
-    const g = ctx.createLinearGradient(0, VIEW.horizon - 150, 0, VIEW.horizon + 60);
-    g.addColorStop(0, 'rgba(255,170,80,0)');
-    g.addColorStop(1, `rgba(255,170,80,${0.1 + dusk * 0.16})`);
-    ctx.fillStyle = g;
-    ctx.fillRect(0, VIEW.horizon - 150, VIEW.w, 210);
+  if (biome === 'city' && S.quality >= 1) {
+    ctx.fillStyle = cityGlowGradient(ctx, dusk);
+    ctx.fillRect(0, VIEW.horizon - 110, VIEW.w, 150);
   }
-  // Horizon haze tinted to the sky's low colour.
-  const hz = ctx.createLinearGradient(0, VIEW.horizon - 70, 0, VIEW.horizon + 90);
-  hz.addColorStop(0, `rgba(${pal[1][0]},${pal[1][1]},${pal[1][2]},0)`);
-  hz.addColorStop(0.55, `rgba(${pal[1][0]},${pal[1][1]},${pal[1][2]},${(0.34 * fogNow()).toFixed(3)})`);
-  hz.addColorStop(1, `rgba(${pal[1][0]},${pal[1][1]},${pal[1][2]},0)`);
-  ctx.fillStyle = hz;
-  ctx.fillRect(0, VIEW.horizon - 70, VIEW.w, 160);
+  // Horizon haze tinted to the sky's low colour (cached gradient, slim band).
+  if (S.quality >= 1) {
+    ctx.fillStyle = hazeGradient(ctx, pal);
+    ctx.fillRect(0, VIEW.horizon - 46, VIEW.w, 104);
+  }
+}
+
+let cloudPuffCache = null;
+function cloudPuffSprite() {
+  if (cloudPuffCache) return cloudPuffCache;
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 128;
+  const g = c.getContext('2d');
+  g.save();
+  g.translate(128, 64); g.scale(1, 0.5);
+  const grad = g.createRadialGradient(0, 0, 4, 0, 0, 120);
+  grad.addColorStop(0, 'rgba(250,244,238,1)');
+  grad.addColorStop(1, 'rgba(250,244,238,0)');
+  g.fillStyle = grad;
+  g.beginPath(); g.arc(0, 0, 120, 0, Math.PI * 2); g.fill();
+  g.restore();
+  cloudPuffCache = c;
+  return c;
 }
 
 // Cloud deck rushing past during the space ascent.
@@ -1842,16 +1902,14 @@ function drawCloudDeck(ctx) {
   if (f < 0.12 || f > 0.72) return;
   const a = Math.sin(clamp((f - 0.12) / 0.6, 0, 1) * Math.PI);
   ctx.save();
+  ctx.globalAlpha = a * 0.5;
+  const spr = cloudPuffSprite();
   for (let i = 0; i < 26; i++) {
     const speed = 0.55 + hash(i * 7) * 0.8;
     const yy = ((hash(i * 13) + S.time * speed * 0.24) % 1.25) * VIEW.h;
     const xx = hash(i * 29) * VIEW.w + Math.sin(S.time + i) * 30;
     const r = 60 + hash(i * 3) * 130;
-    const g = ctx.createRadialGradient(xx, yy, 4, xx, yy, r);
-    g.addColorStop(0, `rgba(250,244,238,${(a * 0.5).toFixed(3)})`);
-    g.addColorStop(1, 'rgba(250,244,238,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath(); ctx.ellipse(xx, yy, r * 1.7, r * 0.55, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.drawImage(spr, xx - r * 1.7, yy - r * 0.55, r * 3.4, r * 1.1);
   }
   ctx.restore();
 }
@@ -1920,6 +1978,33 @@ function drawPrompts(ctx) {
     ctx.fillText(text, VIEW.w / 2, 594);
   }
   ctx.restore();
+}
+
+let boostGradCache = null;
+function boostGradient(ctx, bx, bw) {
+  if (!boostGradCache) {
+    boostGradCache = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+    boostGradCache.addColorStop(0, '#ff7a3c');
+    boostGradCache.addColorStop(0.6, '#ffb84d');
+    boostGradCache.addColorStop(1, '#6fd8ff');
+  }
+  return boostGradCache;
+}
+const edgeOverlayCache = new Map();
+function edgeOverlay(rgb) {
+  let spr = edgeOverlayCache.get(rgb);
+  if (!spr) {
+    spr = document.createElement('canvas');
+    spr.width = VIEW.w; spr.height = VIEW.h;
+    const g = spr.getContext('2d');
+    const grad = g.createRadialGradient(VIEW.w / 2, VIEW.h / 2, 400, VIEW.w / 2, VIEW.h / 2, 900);
+    grad.addColorStop(0, `rgba(${rgb},0)`);
+    grad.addColorStop(1, `rgba(${rgb},0.34)`);
+    g.fillStyle = grad;
+    g.fillRect(0, 0, VIEW.w, VIEW.h);
+    edgeOverlayCache.set(rgb, spr);
+  }
+  return spr;
 }
 
 function render() {
@@ -2033,15 +2118,9 @@ function render() {
     if (z < 18) continue;
     const p = project(orb.x, orb.alt, z, cam);
     const r = clamp(26 * p.s * 0.62, 2.5, 30) * (1 + Math.sin(S.time * 14) * 0.16);
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    const g = ctx.createRadialGradient(p.x, p.y, 1, p.x, p.y, r * 2.2);
-    g.addColorStop(0, 'rgba(255,240,255,0.98)');
-    g.addColorStop(0.35, 'rgba(255,92,180,0.9)');
-    g.addColorStop(1, 'rgba(255,60,140,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath(); ctx.arc(p.x, p.y, r * 2.2, 0, Math.PI * 2); ctx.fill();
-    ctx.restore();
+    drawGlow(ctx, p.x, p.y, r * 2.2, '#ff5cb4', 0.95);
+    ctx.fillStyle = 'rgba(255,240,255,0.95)';
+    ctx.beginPath(); ctx.arc(p.x, p.y, r * 0.42, 0, Math.PI * 2); ctx.fill();
   }
   // Fellow posties, far to near, each in her own paint.
   for (const t of [...S.traffic].sort((a, b) => b.z - a.z)) {
@@ -2107,11 +2186,7 @@ function render() {
   if (S.shield > 0 && S.mode === 'fly' && S.view !== 'cockpit') {
     ctx.save();
     const sr = 168 + Math.sin(S.time * 4) * 7;
-    const sg = ctx.createRadialGradient(px, py - 6, sr * 0.55, px, py - 6, sr);
-    sg.addColorStop(0, 'rgba(90,200,255,0)');
-    sg.addColorStop(0.82, 'rgba(90,200,255,0.1)');
-    sg.addColorStop(1, 'rgba(140,225,255,0.5)');
-    ctx.fillStyle = sg;
+    ctx.fillStyle = 'rgba(90,200,255,0.07)';
     ctx.beginPath(); ctx.ellipse(px, py - 6, sr * 1.42, sr * 0.72, 0, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = 'rgba(170,235,255,0.75)';
     ctx.lineWidth = 2.4;
@@ -2148,20 +2223,15 @@ function render() {
     ctx.fillRect(0, 0, VIEW.w, VIEW.h);
   }
   // G-force: hard climbs grey the edges, steep dives flush them red.
+  // Pre-rendered edge overlays, alpha only — no full-screen gradient build.
   if (Math.abs(S.gForce) > 0.55 && S.mode === 'fly') {
-    const gA = (Math.abs(S.gForce) - 0.55) * 0.55;
-    const gg = ctx.createRadialGradient(VIEW.w / 2, VIEW.h / 2, 300, VIEW.w / 2, VIEW.h / 2, 820);
-    gg.addColorStop(0, 'rgba(0,0,0,0)');
-    gg.addColorStop(1, S.gForce > 0 ? `rgba(10,10,18,${gA.toFixed(3)})` : `rgba(120,20,10,${(gA * 0.8).toFixed(3)})`);
-    ctx.fillStyle = gg;
-    ctx.fillRect(0, 0, VIEW.w, VIEW.h);
+    ctx.save();
+    ctx.globalAlpha = clamp((Math.abs(S.gForce) - 0.55) * 1.6, 0, 0.85);
+    ctx.drawImage(edgeOverlay(S.gForce > 0 ? '10,10,18' : '120,20,10'), 0, 0);
+    ctx.restore();
   }
-  // Vignette to seat the instruments.
-  const vg = ctx.createRadialGradient(VIEW.w / 2, VIEW.h / 2, 420, VIEW.w / 2, VIEW.h / 2, 900);
-  vg.addColorStop(0, 'rgba(8,12,24,0)');
-  vg.addColorStop(1, 'rgba(8,12,24,0.34)');
-  ctx.fillStyle = vg;
-  ctx.fillRect(0, 0, VIEW.w, VIEW.h);
+  // Vignette to seat the instruments (cached overlay, skipped on low end).
+  if (S.quality >= 1) ctx.drawImage(edgeOverlay('8,12,24'), 0, 0);
 
   drawAnnouncer(ctx, S.announcer);
   if (S.mode === 'menu') {
@@ -2196,69 +2266,63 @@ function render() {
     const mm = Math.floor(left / 60), ss = String(left % 60).padStart(2, '0');
     const urgent = S.parLeft > 0 && S.parLeft < 30;
     ctx.fillStyle = 'rgba(16,24,40,0.78)';
-    ctx.beginPath(); ctx.roundRect(VIEW.w / 2 - 118, 122, 236, 34, 10); ctx.fill();
+    ctx.beginPath(); ctx.roundRect(VIEW.w / 2 - 108, 94, 216, 30, 10); ctx.fill();
     ctx.strokeStyle = S.parLeft > 0 ? (urgent ? 'rgba(255,150,90,0.9)' : 'rgba(95,212,196,0.8)') : 'rgba(150,150,160,0.6)';
     ctx.lineWidth = 1.6;
-    ctx.beginPath(); ctx.roundRect(VIEW.w / 2 - 118, 122, 236, 34, 10); ctx.stroke();
+    ctx.beginPath(); ctx.roundRect(VIEW.w / 2 - 108, 94, 216, 30, 10); ctx.stroke();
     ctx.fillStyle = S.parLeft > 0 ? (urgent ? '#ffb84d' : '#8ff0d8') : 'rgba(200,200,210,0.8)';
-    ctx.font = '800 17px "Trebuchet MS", Verdana, sans-serif';
+    ctx.font = '800 15px "Trebuchet MS", Verdana, sans-serif';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(S.parLeft > 0 ? `✉ DELIVER IN ${mm}:${ss} · +${left * 10}` : '✉ LATE — NO TIME BONUS', VIEW.w / 2, 140);
+    ctx.fillText(S.parLeft > 0 ? `✉ DELIVER IN ${mm}:${ss} · +${left * 10}` : '✉ LATE — NO TIME BONUS', VIEW.w / 2, 110);
     ctx.textBaseline = 'alphabetic';
   }
   // Nitro meter, bottom centre above the panel.
-  if (S.mode === 'fly') {
-    const bw = 300, bx = VIEW.w / 2 - bw / 2, by = VIEW.h - 96;
-    ctx.fillStyle = 'rgba(16,24,40,0.72)';
-    ctx.beginPath(); ctx.roundRect(bx - 8, by - 22, bw + 16, 40, 10); ctx.fill();
+  if (S.mode === 'fly' && S.view !== 'cockpit') {
+    // Slim nitro bar in the gap above the bottom panel — off the plane,
+    // off the gauges, label inline so it costs one line of screen.
+    const bw = 260, bx = VIEW.w / 2 - bw / 2 + 34, by = VIEW.h - 122;
+    ctx.fillStyle = 'rgba(16,24,40,0.55)';
+    ctx.beginPath(); ctx.roundRect(bx - 92, by - 5, bw + 104, 20, 9); ctx.fill();
     ctx.fillStyle = S.boosting ? '#ffd98a' : 'rgba(246,236,216,0.85)';
-    ctx.font = '900 13px "Trebuchet MS", Verdana, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(S.boosting ? '🔥 BOOST!' : 'BOOST — HOLD SHIFT', VIEW.w / 2, by - 8);
+    ctx.font = '900 11.5px "Trebuchet MS", Verdana, sans-serif';
+    ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    ctx.fillText(S.boosting ? '🔥 BOOST!' : 'BOOST ⇧', bx - 8, by + 6);
+    ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = 'rgba(255,255,255,0.16)';
-    ctx.beginPath(); ctx.roundRect(bx, by, bw, 10, 5); ctx.fill();
-    const bg = ctx.createLinearGradient(bx, 0, bx + bw, 0);
-    bg.addColorStop(0, '#ff7a3c'); bg.addColorStop(0.6, '#ffb84d'); bg.addColorStop(1, '#6fd8ff');
-    ctx.fillStyle = bg;
-    if (S.boost > 0.01) { ctx.beginPath(); ctx.roundRect(bx, by, bw * S.boost, 10, 5); ctx.fill(); }
+    ctx.beginPath(); ctx.roundRect(bx, by, bw, 9, 5); ctx.fill();
+    ctx.fillStyle = boostGradient(ctx, bx, bw);
+    if (S.boost > 0.01) { ctx.beginPath(); ctx.roundRect(bx, by, bw * S.boost, 9, 5); ctx.fill(); }
   }
-  if ((S.mode === 'fly' || S.mode === 'landed') && S.titleT <= 0) {
+  if ((S.mode === 'fly' || S.mode === 'landed') && S.titleT <= 0 && S.view !== 'cockpit') {
     drawMinimap(ctx, {
       dist: S.dist, legLength: S.legLength || 1, rings: S.rings,
       stars: S.stars, time: S.time,
     });
-    // Active power-up timers, left under the mission card.
-    const active = [];
-    if (S.magnet > 0) active.push(['🧲 MAGNET', S.magnet, '#ff8fb0']);
-    if (S.shield > 0) active.push(['🛡 SHIELD', S.shield, '#8fd8ff']);
-    if (S.slowmo > 0) active.push(['⏳ SLOW-MO', S.slowmo, '#cdb0ff']);
-    active.forEach(([label, left, col], i) => {
-      const y = 196 + i * 36;
-      ctx.fillStyle = 'rgba(16,24,40,0.78)';
-      ctx.beginPath(); ctx.roundRect(112, y, 176, 30, 9); ctx.fill();
-      ctx.fillStyle = col;
-      ctx.font = '900 14px "Trebuchet MS", Verdana, sans-serif';
-      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-      ctx.fillText(`${label} ${Math.ceil(left)}s`, 124, y + 16);
-      ctx.textBaseline = 'alphabetic';
-    });
-    // Star count chip.
-    ctx.fillStyle = 'rgba(16,24,40,0.78)';
-    ctx.beginPath(); ctx.roundRect(112, 196 + active.length * 36, 176, 30, 9); ctx.fill();
+    // One slim status row under the mission card: stars + active timers.
+    const bits = [`★ ${S.stats.stars}`, `🛸 ${S.stats.ufos}`];
+    if (S.magnet > 0) bits.push(`🧲 ${Math.ceil(S.magnet)}s`);
+    if (S.shield > 0) bits.push(`🛡 ${Math.ceil(S.shield)}s`);
+    if (S.slowmo > 0) bits.push(`⏳ ${Math.ceil(S.slowmo)}s`);
+    ctx.font = '900 13.5px "Trebuchet MS", Verdana, sans-serif';
+    const statusText = bits.join('   ');
+    const statusW = ctx.measureText(statusText).width + 28;
+    ctx.fillStyle = 'rgba(16,24,40,0.58)';
+    ctx.beginPath(); ctx.roundRect(14, 114, statusW, 28, 9); ctx.fill();
     ctx.fillStyle = '#ffe66d';
-    ctx.font = '900 14px "Trebuchet MS", Verdana, sans-serif';
     ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    ctx.fillText(`★ STARS ${S.stats.stars}   🛸 ${S.stats.ufos}`, 124, 196 + active.length * 36 + 16);
+    ctx.fillText(statusText, 28, 129);
     ctx.textBaseline = 'alphabetic';
   }
-  drawMissionCard(ctx, {
+  if (S.view !== 'cockpit' || S.mode === 'crashed') drawMissionCard(ctx, {
     title: leg.title,
-    detail: `${leg.name.split('·')[1].trim()} — ring ${Math.min(S.ringIdx + 1, leg.rings)} of ${leg.rings}`,
+    detail: `Ring ${Math.min(S.ringIdx + 1, leg.rings)} of ${leg.rings}`,
     total: leg.rings,
     done: S.rings.filter(r => r.done).length,
   }, S.score, S.combo);
-  drawClock(ctx, dusk, leg.name);
-  drawCompass(ctx, S.heading);
+  if (S.view !== 'cockpit' || S.mode === 'crashed') {
+    drawClock(ctx, dusk, leg.name);
+    drawCompass(ctx, S.heading);
+  }
   if (S.view !== 'cockpit' || S.mode === 'crashed') {
     drawTape(ctx, 'left', S.speed * 3.6, 'km/h', 'AIRSPEED', 40, '#5fd4c4');
     drawTape(ctx, 'right', S.alt, 'metres', 'ALTITUDE', 100, '#ffb84d');
